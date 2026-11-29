@@ -16386,7 +16386,7 @@ new file mode 100644
 index 0000000..4efa4d4
 --- /dev/null
 +++ b/drivers/ps5/ps5-cpufreq.c
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,213 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PS5 CPU frequency driver.
@@ -16551,8 +16551,13 @@ index 0000000..4efa4d4
 +	unsigned int i, n = 0;
 +	u64 def;
 +
++	/*
++	 * 0x46: PS5 launch model. 0x48: PS5 Slim (CFI-2000, two consoles
++	 * reported); same P-state table.
++	 */
 +	if (boot_cpu_data.x86_vendor != X86_VENDOR_AMD || boot_cpu_data.x86 != 0x17 ||
-+	    boot_cpu_data.x86_model != 0x46)
++	    (boot_cpu_data.x86_model != 0x46 &&
++	     boot_cpu_data.x86_model != 0x48))
 +		return -ENODEV;
 +
 +	/* P0 first: index order = P-state number. */
