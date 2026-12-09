@@ -9280,10 +9280,10 @@ index 000000000000..277b122fdc5c
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/ps5/fan.c b/drivers/ps5/fan.c
 new file mode 100644
-index 000000000000..bce373429e1c
+index 000000000000..df32f716a38d
 --- /dev/null
 +++ b/drivers/ps5/fan.c
-@@ -0,0 +1,1063 @@
+@@ -0,0 +1,1094 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/module.h>
@@ -9594,6 +9594,7 @@ index 000000000000..bce373429e1c
 +
 +#define PS5_SERVO_SIZE 0x6ae
 +#define PS5_CONTROL_INTERVAL msecs_to_jiffies(500)
++#define PS5_SYSFS_INTERVAL msecs_to_jiffies(5000)
 +#define PS5_PWM_FULL 0
 +#define PS5_PWM_MANUAL 1
 +#define PS5_PWM_AUTO 2
@@ -9614,6 +9615,9 @@ index 000000000000..bce373429e1c
 +	u8 backup[PS5_SERVO_SIZE];
 +	int temp[PS5_TEMP_CHANNELS];
 +	int temp_error[PS5_TEMP_CHANNELS];
++	unsigned long temp_stamp[PS5_TEMP_CHANNELS];
++	unsigned int cached_duty;
++	unsigned long duty_stamp;
 +	int filtered_temp;
 +	unsigned int enable;
 +	unsigned int manual_pwm;
@@ -9839,6 +9843,7 @@ index 000000000000..bce373429e1c
 +	int ret;
 +
 +	data->temp_error[0] = ps5_fan_read_temp(0, &data->temp[0]);
++	data->temp_stamp[0] = jiffies;
 +	ret = data->temp_error[0];
 +	if (ret && data->enable == PS5_PWM_FULL) {
 +		data->fault = true;
@@ -9928,15 +9933,41 @@ index 000000000000..bce373429e1c
 +	if (type == hwmon_pwm && attr == hwmon_pwm_enable) {
 +		*value = data->enable;
 +	} else if (type == hwmon_pwm && attr == hwmon_pwm_input) {
-+		ret = ps5_fan_read_duty(&duty);
++		/*
++		 * Each sysfs read used to send its own ICC query to the EMC.
++		 * Monitoring tools that poll every few seconds can power the
++		 * console off (ps5-linux-patches#76), so answer from a cache
++		 * and talk to the EMC at most once per PS5_SYSFS_INTERVAL.
++		 */
++		if (!data->duty_stamp ||
++		    time_after(jiffies, data->duty_stamp + PS5_SYSFS_INTERVAL)) {
++			ret = ps5_fan_read_duty(&duty);
++			if (!ret) {
++				data->cached_duty = duty;
++				data->duty_stamp = jiffies;
++			}
++		}
 +		if (!ret)
-+			*value = ps5_duty_to_pwm(duty);
++			*value = ps5_duty_to_pwm(data->cached_duty);
 +	} else if (type == hwmon_temp && attr == hwmon_temp_input) {
-+		ret = ps5_fan_read_temp(ps5_fan_temp_sensor[channel],
-+					&data->temp[channel]);
-+		data->temp_error[channel] = ret;
-+		if (!ret)
-+			*value = data->temp[channel];
++		/*
++		 * Channel 0 is refreshed by the control work every
++		 * PS5_CONTROL_INTERVAL, so it never needs a query of its own.
++		 */
++		if (data->temp_stamp[channel] &&
++		    time_before(jiffies, data->temp_stamp[channel] +
++					 PS5_SYSFS_INTERVAL)) {
++			ret = data->temp_error[channel];
++			if (!ret)
++				*value = data->temp[channel];
++		} else {
++			ret = ps5_fan_read_temp(ps5_fan_temp_sensor[channel],
++						&data->temp[channel]);
++			data->temp_error[channel] = ret;
++			data->temp_stamp[channel] = jiffies;
++			if (!ret)
++				*value = data->temp[channel];
++		}
 +	} else if (type == hwmon_temp && attr == hwmon_temp_fault) {
 +		*value = !!data->temp_error[channel];
 +	} else {
