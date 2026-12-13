@@ -13,6 +13,7 @@
   - [Clock, fan and power](#clock-fan-and-power)
   - [TV and Bluetooth](#tv-and-bluetooth)
   - [PS5 Pro](#ps5-pro)
+  - [Suspend and rest mode](#suspend-and-rest-mode)
 
 ## Compilation
 
@@ -178,3 +179,22 @@ up to 5 devices, comma separated, `VID:PIDMIN-PIDMAX` for a range of products.
 | `amdgpu.ps5_viola_fw` | `1` | `0` always use the cyan skillfish firmware, not the viola one |
 | `amdgpu.ps5_smu` | `1` | `0` no gpu clock and temperature with the viola firmware |
 | `mp1.ps5_bapm_set` | `0` | bapm parameter set with the viola firmware, `0` auto, `1`-`3` |
+
+### Suspend and rest mode
+
+rest mode (S3, `mem_sleep` deep) wakes back into the same linux session, it is offered with `S3_RESUME_ENABLED=1` on the kernel command line and a supported system software version (11.20, 12.00, 13.20). otherwise suspend to idle is the only system sleep. with amdgpu loaded the gpu and the hdmi picture come back after rest mode.
+
+**warning:** rest mode is experimental, so expect it to not work properly. use it at your own risk. rest mode is only tested on a base 12.00 and pro 11.20 and 13.20.
+
+to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl suspend` (or the desktop's sleep) then goes to rest mode. for now only the power button wakes the console. in testing, rest mode power draw for a pro was ~4W.
+
+| option | default | |
+|---|---|---|
+| `S3_RESUME_ENABLED` | `0` | `1` offers rest mode |
+| `ps5_acpi` | `1` | `0` acpi interpreter off, no rest mode |
+| `ps5_sleep.deep` | `1` | `0` no rest mode. **live** |
+| `ps5_sleep.rest_enable` | `1` | `0` dont prepare rest mode, a deep suspend is refused. **live** |
+| `ps5_sleep.rest_standby_ms` | `10000` | standby time before the rest, in ms. **live** |
+| `ps5_led.suspend_preset` | `orange_breathe` | light bar preset while suspending, empty leaves it as it is. **live** |
+
+on a base PS5 the IW620 wifi needs `ps5-iw620-rest-resume.patch` from [ps5-linux-mwifiex](https://github.com/ps5-linux/ps5-linux-mwifiex) to come back after rest mode (`moal.ps5_rest_fw_delay_ms`, default `10000`). its bluetooth stays off until the next boot.
