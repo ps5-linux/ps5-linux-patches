@@ -192,7 +192,6 @@ to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl
 |---|---|---|
 | `S3_RESUME_ENABLED` | `0` | `1` offers rest mode |
 | `ps5_acpi` | `1` | `0` acpi interpreter off, no rest mode |
-| `ps5_sleep.deep` | `1` | `0` no rest mode. **live** |
 | `ps5_sleep.rest_enable` | `1` | `0` dont prepare rest mode, a deep suspend is refused. **live** |
 | `ps5_sleep.rest_standby_ms` | `10000` | standby time before the rest, in ms. **live** |
 | `ps5_led.suspend_preset` | `orange_breathe` | light bar preset while suspending, empty leaves it as it is. **live** |
