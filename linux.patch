@@ -1243,10 +1243,10 @@ index 000000000000..39cc76f39e06
 +
 +#endif
 diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
-index dc7191bf4234..974e2f0da00c 100644
+index dc7191bf4234..66413be19174 100644
 --- a/drivers/bluetooth/btusb.c
 +++ b/drivers/bluetooth/btusb.c
-@@ -15,6 +15,7 @@
+@@ -15,10 +15,12 @@
  #include <linux/iopoll.h>
  #include <linux/of_device.h>
  #include <linux/of_irq.h>
@@ -1254,7 +1254,12 @@ index dc7191bf4234..974e2f0da00c 100644
  #include <linux/suspend.h>
  #include <linux/gpio/consumer.h>
  #include <linux/debugfs.h>
-@@ -69,6 +70,12 @@ static struct usb_driver btusb_driver;
+ #include <linux/unaligned.h>
++#include <linux/ps5.h>
+ 
+ #include <net/bluetooth/bluetooth.h>
+ #include <net/bluetooth/hci_core.h>
+@@ -69,6 +71,12 @@ static struct usb_driver btusb_driver;
  #define BTUSB_ACTIONS_SEMI		BIT(27)
  #define BTUSB_BARROT			BIT(28)
  #define BTUSB_BROKEN_EXT_SCAN		BIT(29)
@@ -1267,7 +1272,7 @@ index dc7191bf4234..974e2f0da00c 100644
  
  static const struct usb_device_id btusb_table[] = {
  	/*
-@@ -183,6 +190,13 @@ static const struct usb_device_id btusb_table[] = {
+@@ -183,6 +191,13 @@ static const struct usb_device_id btusb_table[] = {
  	{ USB_DEVICE(0x8087, 0x0a5a),
  	  .driver_info = BTUSB_INTEL_BOOT | BTUSB_BROKEN_ISOC },
  
@@ -1281,7 +1286,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	{ }	/* Terminating entry */
  };
  
-@@ -485,6 +499,10 @@ static const struct usb_device_id quirks_table[] = {
+@@ -485,6 +500,10 @@ static const struct usb_device_id quirks_table[] = {
  	{ USB_DEVICE(0x1286, 0x2044), .driver_info = BTUSB_MARVELL },
  	{ USB_DEVICE(0x1286, 0x2046), .driver_info = BTUSB_MARVELL },
  	{ USB_DEVICE(0x1286, 0x204e), .driver_info = BTUSB_MARVELL },
@@ -1292,7 +1297,7 @@ index dc7191bf4234..974e2f0da00c 100644
  
  	/*
  	 * NXP IW610 BT interfaces (Marvell-lineage silicon, same quirk as
-@@ -645,6 +663,12 @@ static const struct usb_device_id quirks_table[] = {
+@@ -645,6 +664,12 @@ static const struct usb_device_id quirks_table[] = {
  	  .driver_info = BTUSB_REALTEK },
  
  	/* MediaTek Bluetooth devices */
@@ -1305,7 +1310,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	{ USB_VENDOR_AND_INTERFACE_INFO(0x0e8d, 0xe0, 0x01, 0x01),
  	  .driver_info = BTUSB_MEDIATEK |
  			 BTUSB_WIDEBAND_SPEECH },
-@@ -1000,6 +1024,7 @@ struct btqca_data {
+@@ -1000,6 +1025,7 @@ struct btqca_data {
  #define BTUSB_HW_SSR_ACTIVE	17
  #define BTUSB_WAKEUP_BROKEN	18
  #define BTUSB_RESET		19
@@ -1313,7 +1318,7 @@ index dc7191bf4234..974e2f0da00c 100644
  
  struct btusb_data {
  	struct hci_dev       *hdev;
-@@ -1037,6 +1062,7 @@ struct btusb_data {
+@@ -1037,6 +1063,7 @@ struct btusb_data {
  
  	struct usb_endpoint_descriptor *intr_ep;
  	struct usb_endpoint_descriptor *bulk_tx_ep;
@@ -1321,7 +1326,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	struct usb_endpoint_descriptor *bulk_rx_ep;
  	struct usb_endpoint_descriptor *isoc_tx_ep;
  	struct usb_endpoint_descriptor *isoc_rx_ep;
-@@ -1056,6 +1082,12 @@ struct btusb_data {
+@@ -1056,6 +1083,26 @@ struct btusb_data {
  	const struct usb_device_id *match_id;
  
  	int (*recv_event)(struct hci_dev *hdev, struct sk_buff *skb);
@@ -1331,10 +1336,24 @@ index dc7191bf4234..974e2f0da00c 100644
 +	struct hci_cp_link_key_reply ps5_lk;
 +	unsigned long ps5_lk_time;
 +	bool ps5_lk_valid;
++
++	/* PS5 and PS5 Pro wake from rest mode */
++	struct notifier_block ps5_pm_late;
++	struct notifier_block ps5_pm_early;
++	bool ps5_wake_set;
++	u16 ps5_ps_interval;
++	u16 ps5_ps_window;
++	u8 ps5_ps_type;
++	bool ps5_iw620;
++	struct completion ps5_hs_done;
++	u8 ps5_hs_status;
++	bool ps5_hci_reset;
++	bool ps5_port_off;
++
  	int (*recv_acl)(struct hci_dev *hdev, struct sk_buff *skb);
  	int (*recv_bulk)(struct btusb_data *data, void *buffer, int count);
  
-@@ -1291,6 +1323,109 @@ static int btusb_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
+@@ -1291,6 +1338,119 @@ static int btusb_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
  	return data->recv_event(hdev, skb);
  }
  
@@ -1349,6 +1368,9 @@ index dc7191bf4234..974e2f0da00c 100644
 +module_param(ps5_iw620_linkkey, bool, 0444);
 +MODULE_PARM_DESC(ps5_iw620_linkkey,
 +		 "PS5 IW620: answer the repeated link key request after pairing (default: true)");
++
++/* PS5 IW620: vendor event that answers host sleep enable, followed by the status. */
++#define BTUSB_PS5_IW620_EV_HS_ENABLE	0x5a
 +
 +static int btusb_ps5_iw620_lk_sync(struct hci_dev *hdev, void *unused)
 +{
@@ -1436,6 +1458,13 @@ index dc7191bf4234..974e2f0da00c 100644
 +		schedule_work(&data->ps5_lk_work);
 +		kfree_skb(skb);
 +		return 0;
++	case HCI_EV_VENDOR:
++		if (!data->ps5_iw620 || plen < 2 ||
++		    skb->data[sizeof(*hdr)] != BTUSB_PS5_IW620_EV_HS_ENABLE)
++			break;
++		data->ps5_hs_status = skb->data[sizeof(*hdr) + 1];
++		complete(&data->ps5_hs_done);
++		break;
 +	}
 +out:
 +	return hci_recv_frame(hdev, skb);
@@ -1444,7 +1473,7 @@ index dc7191bf4234..974e2f0da00c 100644
  static int btusb_recv_intr(struct btusb_data *data, void *buffer, int count)
  {
  	struct sk_buff *skb;
-@@ -3035,7 +3170,8 @@ static int btusb_mtk_setup(struct hci_dev *hdev)
+@@ -3035,7 +3195,8 @@ static int btusb_mtk_setup(struct hci_dev *hdev)
  	btmtk_data->reset_sync = btusb_mtk_reset;
  
  	/* Claim ISO data interface and endpoint */
@@ -1454,7 +1483,7 @@ index dc7191bf4234..974e2f0da00c 100644
  		btmtk_data->isopkt_intf = usb_ifnum_to_if(data->udev, MTK_ISO_IFNUM);
  		btusb_mtk_claim_iso_intf(data);
  	}
-@@ -4183,6 +4319,402 @@ static struct hci_drv btusb_hci_drv = {
+@@ -4183,6 +4344,848 @@ static struct hci_drv btusb_hci_drv = {
  	.specific_handlers	= btusb_hci_drv_specific_handlers,
  };
  
@@ -1645,7 +1674,6 @@ index dc7191bf4234..974e2f0da00c 100644
 +	struct btmtk_hci_wmt_evt *evt;
 +	struct btmtk_wmt_hdr *hdr;
 +	int i, n, len, err = -ETIMEDOUT;
-+	u32 status;
 +	u8 *buf;
 +
 +	len = HCI_COMMAND_HDR_SIZE + sizeof(*hdr) + params->dlen;
@@ -1708,20 +1736,15 @@ index dc7191bf4234..974e2f0da00c 100644
 +		goto out;
 +	}
 +
-+	/* As btmtk reads these events. */
-+	if (params->op == BTMTK_WMT_PATCH_DWNLD) {
++	/* Only the firmware download asks for a status: as btmtk reads it. */
++	if (params->status) {
 +		if (evt->whdr.flag == 2)
-+			status = BTMTK_WMT_PATCH_DONE;
++			*params->status = BTMTK_WMT_PATCH_DONE;
 +		else if (evt->whdr.flag == 1)
-+			status = BTMTK_WMT_PATCH_PROGRESS;
++			*params->status = BTMTK_WMT_PATCH_PROGRESS;
 +		else
-+			status = BTMTK_WMT_PATCH_UNDONE;
-+	} else {
-+		status = evt->whdr.flag ? BTMTK_WMT_ON_UNDONE :
-+					  BTMTK_WMT_ON_DONE;
++			*params->status = BTMTK_WMT_PATCH_UNDONE;
 +	}
-+	if (params->status)
-+		*params->status = status;
 +
 +out:
 +	kfree(buf);
@@ -1810,6 +1833,449 @@ index dc7191bf4234..974e2f0da00c 100644
 +	return err;
 +}
 +
++/*
++ * Wake from rest mode.  Before the console rests, the controller accepts
++ * connections only from the paired devices allowed to wake the system and
++ * gets page scan parameters for the low power state.  It then answers pages
++ * from those devices by itself and raises its wake line to the EMC, which
++ * the rest request asks to keep the module powered and to watch that line.
++ *
++ * The PS5 Pro module turns its radio off with the wake set and back on
++ * before the HCI core resumes.  The PS5 IW620 is reset for the rest and put
++ * into host sleep; on resume it leaves host sleep and the HCI core sets it
++ * up again.
++ */
++#define BTUSB_PS5_OP_FEATURES		0xfc1e
++#define BTUSB_PS5_OP_RADIO		0xfcc9
++#define BTUSB_PS5_EV_RADIO		0xe6
++#define BTUSB_PS5_LMP_ENH_PCONTROL	0x04	/* features byte 7 */
++#define BTUSB_PS5_REST_PS_INTERVAL	0x0168	/* 225 ms */
++#define BTUSB_PS5_REST_PS_WINDOW	0x0012	/* 11.25 ms */
++#define BTUSB_PS5_REST_CA_TIMEOUT	0xb540	/* 29 s */
++#define BTUSB_PS5_CA_TIMEOUT		0x7d00	/* 20 s, as the HCI core init writes it */
++#define BTUSB_PS5_IW620_OP_CONFIG	0xfc47
++#define BTUSB_PS5_IW620_OP_AUTO_SLEEP	0xfc23
++#define BTUSB_PS5_IW620_OP_HS_CONFIG	0xfc59
++#define BTUSB_PS5_IW620_OP_HS_ENABLE	0xfc5a
++#define BTUSB_PS5_IW620_OP_MODULE_CFG	0xfc5b
++#define BTUSB_PS5_IW620_PS_ENABLE	0x02
++#define BTUSB_PS5_IW620_MODULE_BRINGUP	0xf1
++
++struct btusb_ps5_iw620_auto_sleep {
++	u8 mode;
++	__le16 interval;	/* ms */
++} __packed;
++
++struct btusb_ps5_iw620_hs_config {
++	u8 gpio;
++	u8 gap;
++} __packed;
++
++/*
++ * Radio off (PS5 Pro) or host sleep (PS5) with wake pending; a setup after
++ * re-enumeration sees it too.
++ */
++static unsigned long btusb_ps5_radio_off;
++
++static void btusb_ps5_set_rest_wake(bool on)
++{
++	if (IS_ENABLED(CONFIG_X86_PS5))
++		icc_power_set_bt_wake(on);
++}
++
++static int btusb_ps5_pro_radio_on(struct hci_dev *hdev)
++{
++	static const u8 on[] = { 0x01, 0x21, 0x02, 0x00, 0x00 };
++	struct sk_buff *skb;
++
++	skb = __hci_cmd_sync_ev(hdev, BTUSB_PS5_OP_RADIO, sizeof(on), on,
++				BTUSB_PS5_EV_RADIO, HCI_CMD_TIMEOUT);
++	if (IS_ERR(skb)) {
++		bt_dev_err(hdev, "PS5 Pro: radio on failed (%ld)",
++			   PTR_ERR(skb));
++		return PTR_ERR(skb);
++	}
++	bt_dev_info(hdev, "PS5 Pro: radio on");
++	kfree_skb(skb);
++	return 0;
++}
++
++/* Accept connections from the paired devices allowed to wake the system. */
++static int btusb_ps5_wake_filters(struct hci_dev *hdev, size_t *count)
++{
++	struct btusb_data *data = hci_get_drvdata(hdev);
++	struct hci_cp_set_event_filter flt = {
++		.flt_type = HCI_FLT_CONN_SETUP,
++		.cond_type = HCI_CONN_SETUP_ALLOW_BDADDR,
++		.addr_conn_flt.auto_accept = HCI_CONN_SETUP_AUTO_ON_WITH_RS,
++	};
++	struct bdaddr_list_with_flags *b;
++	bdaddr_t *addrs = NULL;
++	size_t i = 0, n = 0;
++	int err = 0;
++
++	/*
++	 * The paired devices allowed to wake the system.  With none, one filter
++	 * for no address: no device is accepted, but the module still stays
++	 * powered through the rest and keeps its state.
++	 */
++	hci_dev_lock(hdev);
++	list_for_each_entry(b, &hdev->accept_list, list)
++		if (b->flags & HCI_CONN_FLAG_REMOTE_WAKEUP)
++			n++;
++	if (n)
++		addrs = kmalloc_objs(*addrs, n);
++	if (addrs)
++		list_for_each_entry(b, &hdev->accept_list, list)
++			if (b->flags & HCI_CONN_FLAG_REMOTE_WAKEUP)
++				bacpy(&addrs[i++], &b->bdaddr);
++	hci_dev_unlock(hdev);
++	*count = n;
++	if (n && !addrs)
++		return -ENOMEM;
++
++	/* The HCI core keeps what is written here, restored on resume. */
++	data->ps5_ps_interval = hdev->page_scan_interval;
++	data->ps5_ps_window = hdev->page_scan_window;
++	data->ps5_ps_type = hdev->page_scan_type;
++	data->ps5_wake_set = true;
++
++	for (i = 0; i < max_t(size_t, n, 1); i++) {
++		bacpy(&flt.addr_conn_flt.bdaddr, n ? &addrs[i] : BDADDR_ANY);
++		err = __hci_cmd_sync_status(hdev, HCI_OP_SET_EVENT_FLT,
++					    sizeof(flt), &flt, HCI_CMD_TIMEOUT);
++		if (err)
++			break;
++	}
++	kfree(addrs);
++	return err;
++}
++
++/* Page scan parameters for the low power state. */
++static int btusb_ps5_wake_page_scan(struct hci_dev *hdev)
++{
++	struct hci_cp_write_page_scan_activity act = {
++		.interval = cpu_to_le16(BTUSB_PS5_REST_PS_INTERVAL),
++		.window = cpu_to_le16(BTUSB_PS5_REST_PS_WINDOW),
++	};
++	u8 type = PAGE_SCAN_TYPE_INTERLACED;
++	__le16 ca = cpu_to_le16(BTUSB_PS5_REST_CA_TIMEOUT);
++	int err;
++
++	err = __hci_cmd_sync_status(hdev, HCI_OP_WRITE_PAGE_SCAN_ACTIVITY,
++				    sizeof(act), &act, HCI_CMD_TIMEOUT);
++	if (!err)
++		err = __hci_cmd_sync_status(hdev, HCI_OP_WRITE_PAGE_SCAN_TYPE,
++					    sizeof(type), &type,
++					    HCI_CMD_TIMEOUT);
++	if (!err)
++		err = __hci_cmd_sync_status(hdev, HCI_OP_WRITE_CA_TIMEOUT,
++					    sizeof(ca), &ca, HCI_CMD_TIMEOUT);
++	return err;
++}
++
++static int btusb_ps5_pro_wake_set(struct hci_dev *hdev)
++{
++	/* Radio off with wake, wake line 0x10. */
++	static const u8 off[] = {
++		0x01, 0x20, 0x02, 0x00, 0x02, 0x02, 0x01, 0x00, 0x03, 0x20,
++		0x01, 0x00, 0x03, 0x43, 0xa0, 0x0f, 0x05, 0x10, 0x10, 0x01,
++		0x40, 0x06,
++	};
++	struct sk_buff *skb;
++	u8 features[8];
++	size_t n;
++	int err;
++
++	err = btusb_ps5_wake_filters(hdev, &n);
++	if (err)
++		return err;
++
++	/* Without power control and channel quality driven data rate. */
++	memcpy(features, hdev->features[0], sizeof(features));
++	features[1] &= ~(LMP_RSSI | LMP_QUALITY);
++	features[2] &= ~LMP_PCONTROL;
++	features[7] &= ~BTUSB_PS5_LMP_ENH_PCONTROL;
++	err = __hci_cmd_sync_status(hdev, BTUSB_PS5_OP_FEATURES,
++				    sizeof(features), features,
++				    HCI_CMD_TIMEOUT);
++	if (!err)
++		err = btusb_ps5_wake_page_scan(hdev);
++	if (err)
++		return err;
++
++	skb = __hci_cmd_sync_ev(hdev, BTUSB_PS5_OP_RADIO, sizeof(off), off,
++				BTUSB_PS5_EV_RADIO, HCI_CMD_TIMEOUT);
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++	bt_dev_info(hdev, "PS5 Pro: wake set for %zu device(s)", n);
++	kfree_skb(skb);
++	set_bit(0, &btusb_ps5_radio_off);
++	return 0;
++}
++
++/*
++ * Before the HCI core suspends: close the links and wait until the
++ * controller reports each one closed, so that none is left when it is reset.
++ * The HCI core's own disconnect on suspend does not wait for that.
++ */
++static void btusb_ps5_iw620_close_links(struct hci_dev *hdev)
++{
++	struct hci_cp_disconnect cp = { .reason = HCI_ERROR_REMOTE_POWER_OFF };
++	struct hci_conn *conn;
++	u16 handle[8];
++	int i, n = 0;
++
++	hci_dev_lock(hdev);
++	list_for_each_entry(conn, &hdev->conn_hash.list, list) {
++		if (n == ARRAY_SIZE(handle))
++			break;
++		if (conn->state == BT_CONNECTED &&
++		    (conn->type == ACL_LINK || conn->type == LE_LINK))
++			handle[n++] = conn->handle;
++	}
++	hci_dev_unlock(hdev);
++
++	for (i = 0; i < n; i++) {
++		cp.handle = cpu_to_le16(handle[i]);
++		__hci_cmd_sync_status_sk(hdev, HCI_OP_DISCONNECT, sizeof(cp),
++					 &cp, HCI_EV_DISCONN_COMPLETE,
++					 HCI_DISCONN_TIMEOUT, NULL);
++	}
++}
++
++static int btusb_ps5_iw620_wake_set(struct hci_dev *hdev)
++{
++	static const u8 config[][3] = {
++		{ 0x01, 0x02, 0x00 }, { 0x01, 0x01, 0x00 },
++		{ 0x02, 0x02, 0x00 }, { 0x07, 0x02, 0x00 },
++	};
++	static const u8 bringup[] = { BTUSB_PS5_IW620_MODULE_BRINGUP };
++	static const struct btusb_ps5_iw620_auto_sleep sleep = {
++		.mode = BTUSB_PS5_IW620_PS_ENABLE,
++	};
++	static const struct btusb_ps5_iw620_hs_config hs = {
++		.gpio = 0xfc,
++		.gap = 1,
++	};
++	struct btusb_data *data = hci_get_drvdata(hdev);
++	u8 flt = HCI_FLT_CLEAR_ALL;
++	size_t i, n = 0;
++	int err;
++
++	/* Module bring-up, whatever its status, then the controller reset. */
++	err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_MODULE_CFG,
++				    sizeof(bringup), bringup, HCI_CMD_TIMEOUT);
++	if (err == -ETIMEDOUT)
++		return err;
++	err = __hci_reset_sync(hdev);
++	if (err)
++		return err;
++	data->ps5_hci_reset = true;
++
++	err = __hci_cmd_sync_status(hdev, HCI_OP_SET_EVENT_FLT, sizeof(flt),
++				    &flt, HCI_CMD_TIMEOUT);
++	if (!err)
++		err = btusb_ps5_wake_filters(hdev, &n);
++	for (i = 0; !err && i < ARRAY_SIZE(config); i++)
++		err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_CONFIG,
++					    sizeof(config[i]), config[i],
++					    HCI_CMD_TIMEOUT);
++	if (!err)
++		err = btusb_ps5_wake_page_scan(hdev);
++	if (!err)
++		err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_AUTO_SLEEP,
++					    sizeof(sleep), &sleep,
++					    HCI_CMD_TIMEOUT);
++	if (!err)
++		err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_HS_CONFIG,
++					    sizeof(hs), &hs, HCI_CMD_TIMEOUT);
++	if (err)
++		return err;
++
++	reinit_completion(&data->ps5_hs_done);
++	err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_HS_ENABLE, 0,
++				    NULL, HCI_CMD_TIMEOUT);
++	if (err)
++		return err;
++	/* Host sleep may be on without the event: ended on resume all the same. */
++	set_bit(0, &btusb_ps5_radio_off);
++	if (!wait_for_completion_timeout(&data->ps5_hs_done, HCI_CMD_TIMEOUT))
++		return -ETIMEDOUT;
++	if (data->ps5_hs_status)
++		return -EIO;
++
++	bt_dev_info(hdev, "PS5: wake set for %zu device(s)", n);
++	return 0;
++}
++
++/* Out of host sleep: the module is brought up, auto sleep after 10 s. */
++static void btusb_ps5_iw620_wake_clear(struct hci_dev *hdev)
++{
++	static const u8 bringup[] = { BTUSB_PS5_IW620_MODULE_BRINGUP };
++	static const struct btusb_ps5_iw620_auto_sleep sleep = {
++		.mode = BTUSB_PS5_IW620_PS_ENABLE,
++		.interval = cpu_to_le16(10000),
++	};
++	int err;
++
++	err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_MODULE_CFG,
++				    sizeof(bringup), bringup, HCI_CMD_TIMEOUT);
++	if (err)
++		bt_dev_warn(hdev, "PS5: module bring-up answered %d", err);
++	err = __hci_cmd_sync_status(hdev, BTUSB_PS5_IW620_OP_AUTO_SLEEP,
++				    sizeof(sleep), &sleep, HCI_CMD_TIMEOUT);
++	if (err)
++		bt_dev_warn(hdev, "PS5: auto sleep not set (%d)", err);
++	else
++		bt_dev_info(hdev, "PS5: out of host sleep");
++}
++
++/* Out of host sleep if the module came back as a new device after a rest. */
++static int btusb_ps5_iw620_setup(struct hci_dev *hdev)
++{
++	if (test_and_clear_bit(0, &btusb_ps5_radio_off))
++		btusb_ps5_iw620_wake_clear(hdev);
++	return 0;
++}
++
++/*
++ * After the HCI core's notifier: on suspend the wake is set up; on resume a
++ * controller that was reset for the rest gets an HCI core reset.  It has to
++ * come after hci_resume_dev(), which skips a closed device and would leave the
++ * HCI core suspended, with page scan off.
++ */
++static int btusb_ps5_pm_late(struct notifier_block *nb, unsigned long action,
++			     void *unused)
++{
++	struct btusb_data *data = container_of(nb, struct btusb_data,
++					       ps5_pm_late);
++	struct hci_dev *hdev = data->hdev;
++	int err;
++
++	if (action == PM_POST_SUSPEND) {
++		data->ps5_port_off = false;
++		if (data->ps5_hci_reset) {
++			data->ps5_hci_reset = false;
++			hci_reset_dev(hdev);
++		}
++		return NOTIFY_DONE;
++	}
++	if (action != PM_SUSPEND_PREPARE)
++		return NOTIFY_DONE;
++
++	btusb_ps5_set_rest_wake(false);
++	/* The IW620's port is powered off when the device suspends. */
++	data->ps5_port_off = data->ps5_iw620;
++	/* Only rest mode ("mem") wakes on Bluetooth. */
++	if (pm_suspend_entering_state() != PM_SUSPEND_MEM)
++		return NOTIFY_DONE;
++	if (!hdev_is_powered(hdev) || !hdev->suspended ||
++	    hci_dev_test_flag(hdev, HCI_USER_CHANNEL) ||
++	    hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return NOTIFY_DONE;
++
++	hci_req_sync_lock(hdev);
++	if (data->ps5_iw620)
++		err = btusb_ps5_iw620_wake_set(hdev);
++	else
++		err = btusb_ps5_pro_wake_set(hdev);
++	hci_req_sync_unlock(hdev);
++	if (err)
++		bt_dev_err(hdev, "PS5: wake not set (%d)", err);
++	else
++		btusb_ps5_set_rest_wake(true);
++	return NOTIFY_DONE;
++}
++
++/*
++ * Before the HCI core: on suspend the IW620's links are closed; on resume the
++ * radio is turned on or host sleep ended, then page scan is set back unless
++ * the controller was reset for the rest.
++ */
++static int btusb_ps5_pm_early(struct notifier_block *nb, unsigned long action,
++			      void *unused)
++{
++	struct btusb_data *data = container_of(nb, struct btusb_data,
++					       ps5_pm_early);
++	struct hci_dev *hdev = data->hdev;
++	struct hci_cp_write_page_scan_activity act = {
++		.interval = cpu_to_le16(data->ps5_ps_interval),
++		.window = cpu_to_le16(data->ps5_ps_window),
++	};
++	__le16 ca = cpu_to_le16(BTUSB_PS5_CA_TIMEOUT);
++	u8 type = data->ps5_ps_type;
++	bool reset;
++
++	if (action == PM_SUSPEND_PREPARE) {
++		if (data->ps5_iw620 &&
++		    pm_suspend_entering_state() == PM_SUSPEND_MEM &&
++		    hdev_is_powered(hdev) &&
++		    !hci_dev_test_flag(hdev, HCI_USER_CHANNEL) &&
++		    !hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
++			hci_req_sync_lock(hdev);
++			btusb_ps5_iw620_close_links(hdev);
++			hci_req_sync_unlock(hdev);
++		}
++		return NOTIFY_DONE;
++	}
++	if (action != PM_POST_SUSPEND ||
++	    (!data->ps5_wake_set && !data->ps5_hci_reset))
++		return NOTIFY_DONE;
++
++	reset = data->ps5_hci_reset;
++	data->ps5_hci_reset = false;
++	data->ps5_wake_set = false;
++	btusb_ps5_set_rest_wake(false);
++	if (!test_bit(HCI_RUNNING, &hdev->flags) ||
++	    hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return NOTIFY_DONE;
++	/* Gone after the rest: the setup of the new device ends host sleep. */
++	if (data->udev->state == USB_STATE_NOTATTACHED)
++		return NOTIFY_DONE;
++
++	hci_req_sync_lock(hdev);
++	if (test_and_clear_bit(0, &btusb_ps5_radio_off)) {
++		if (data->ps5_iw620)
++			btusb_ps5_iw620_wake_clear(hdev);
++		else
++			btusb_ps5_pro_radio_on(hdev);
++	}
++	if (!reset) {
++		if (data->ps5_ps_interval)
++			__hci_cmd_sync_status(hdev, HCI_OP_WRITE_PAGE_SCAN_ACTIVITY,
++					      sizeof(act), &act, HCI_CMD_TIMEOUT);
++		__hci_cmd_sync_status(hdev, HCI_OP_WRITE_PAGE_SCAN_TYPE,
++				      sizeof(type), &type, HCI_CMD_TIMEOUT);
++		__hci_cmd_sync_status(hdev, HCI_OP_WRITE_CA_TIMEOUT, sizeof(ca),
++				      &ca, HCI_CMD_TIMEOUT);
++	}
++	hci_req_sync_unlock(hdev);
++	/* The reset is left to btusb_ps5_pm_late(). */
++	data->ps5_hci_reset = reset;
++	return NOTIFY_DONE;
++}
++
++static void btusb_ps5_register_pm(struct btusb_data *data)
++{
++	/* The HCI core's notifier has priority 0. */
++	data->ps5_pm_late.notifier_call = btusb_ps5_pm_late;
++	data->ps5_pm_late.priority = -1;
++	data->ps5_pm_early.notifier_call = btusb_ps5_pm_early;
++	data->ps5_pm_early.priority = 1;
++	register_pm_notifier(&data->ps5_pm_late);
++	register_pm_notifier(&data->ps5_pm_early);
++}
++
++static void btusb_ps5_unregister_pm(struct btusb_data *data)
++{
++	if (!data->ps5_pm_late.notifier_call)
++		return;
++	unregister_pm_notifier(&data->ps5_pm_early);
++	unregister_pm_notifier(&data->ps5_pm_late);
++	btusb_ps5_set_rest_wake(false);
++}
++
 +static int btusb_ps5_pro_setup(struct hci_dev *hdev)
 +{
 +	struct btusb_data *data = hci_get_drvdata(hdev);
@@ -1825,6 +2291,9 @@ index dc7191bf4234..974e2f0da00c 100644
 +
 +	if (le16_to_cpu(data->udev->descriptor.idProduct) ==
 +	    USB_PRODUCT_ID_PS5_PRO_BT_ROM) {
++		/* The chip lost power, and with it the radio state. */
++		clear_bit(0, &btusb_ps5_radio_off);
++
 +		/* The download takes seconds, keep the device from suspending. */
 +		err = usb_autopm_get_interface(data->intf);
 +		if (err < 0)
@@ -1848,16 +2317,22 @@ index dc7191bf4234..974e2f0da00c 100644
 +	}
 +	kfree(buf);
 +
-+	if (err)
++	if (err) {
 +		bt_dev_err(hdev, "PS5 Pro: Bluetooth function not turned on (%d)",
 +			   err);
-+	return err;
++		return err;
++	}
++
++	/* Re-enumerated after a rest that kept the radio off. */
++	if (test_and_clear_bit(0, &btusb_ps5_radio_off))
++		btusb_ps5_pro_radio_on(hdev);
++	return 0;
 +}
 +
  static int btusb_probe(struct usb_interface *intf,
  		       const struct usb_device_id *id)
  {
-@@ -4209,6 +4741,39 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4209,6 +5212,39 @@ static int btusb_probe(struct usb_interface *intf,
  			id = match;
  	}
  
@@ -1897,7 +2372,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	if (id->driver_info & BTUSB_IGNORE)
  		return -ENODEV;
  
-@@ -4233,6 +4798,21 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4233,6 +5269,21 @@ static int btusb_probe(struct usb_interface *intf,
  	if (err)
  		goto err_free_data;
  
@@ -1919,7 +2394,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	if (id->driver_info & BTUSB_AMP) {
  		data->cmdreq_type = USB_TYPE_CLASS | 0x01;
  		data->cmdreq = 0x2b;
-@@ -4395,6 +4975,19 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4395,6 +5446,19 @@ static int btusb_probe(struct usb_interface *intf,
  		data->suspend = btmtk_usb_suspend;
  		data->resume = btmtk_usb_resume;
  		data->disconnect = btusb_mtk_disconnect;
@@ -1939,7 +2414,7 @@ index dc7191bf4234..974e2f0da00c 100644
  	}
  
  	if (id->driver_info & BTUSB_SWAVE) {
-@@ -4490,6 +5083,19 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4490,6 +5554,26 @@ static int btusb_probe(struct usb_interface *intf,
  	if (id->driver_info & BTUSB_INVALID_LE_STATES)
  		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_STATES);
  
@@ -1947,19 +2422,26 @@ index dc7191bf4234..974e2f0da00c 100644
 +		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_SET_DEFAULT_PHY);
 +
 +	INIT_WORK(&data->ps5_lk_work, btusb_ps5_iw620_lk_work);
-+	if ((ps5_iw620_le || ps5_iw620_linkkey) &&
-+	    le16_to_cpu(data->udev->descriptor.idVendor) == 0x1286 &&
++	init_completion(&data->ps5_hs_done);
++	if (le16_to_cpu(data->udev->descriptor.idVendor) == 0x1286 &&
 +	    le16_to_cpu(data->udev->descriptor.idProduct) == 0x2059) {
-+		data->recv_event = btusb_recv_event_ps5_iw620;
-+		dev_info(&intf->dev, "PS5 IW620:%s%s\n",
-+			 ps5_iw620_le ? " legacy LE, host address resolution;" : "",
-+			 ps5_iw620_linkkey ? " link key re-request" : "");
++		/* Wake from rest mode, on the PS5 only. */
++		data->ps5_iw620 = IS_ENABLED(CONFIG_X86_PS5) &&
++				  btusb_on_ps5_salina(intf);
++		if (data->ps5_iw620)
++			hdev->setup = btusb_ps5_iw620_setup;
++		if (ps5_iw620_le || ps5_iw620_linkkey || data->ps5_iw620)
++			data->recv_event = btusb_recv_event_ps5_iw620;
++		if (ps5_iw620_le || ps5_iw620_linkkey)
++			dev_info(&intf->dev, "PS5 IW620:%s%s\n",
++				 ps5_iw620_le ? " legacy LE, host address resolution;" : "",
++				 ps5_iw620_linkkey ? " link key re-request" : "");
 +	}
 +
  	if (id->driver_info & BTUSB_BROKEN_EXT_SCAN)
  		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_SCAN);
  
-@@ -4549,7 +5155,7 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4549,7 +5633,7 @@ static int btusb_probe(struct usb_interface *intf,
  			data->diag = NULL;
  	}
  
@@ -1968,14 +2450,96 @@ index dc7191bf4234..974e2f0da00c 100644
  		usb_enable_autosuspend(data->udev);
  
  	data->poll_sync = enable_poll_sync;
-@@ -4615,6 +5221,7 @@ static void btusb_disconnect(struct usb_interface *intf)
+@@ -4558,6 +5642,9 @@ static int btusb_probe(struct usb_interface *intf,
+ 	if (err < 0)
+ 		goto err_release_siblings;
+ 
++	if ((id->driver_info & BTUSB_PS5_HCI_IF3) || data->ps5_iw620)
++		btusb_ps5_register_pm(data);
++
+ 	usb_set_intfdata(intf, data);
+ 
+ 	debugfs_create_file("force_poll_sync", 0644, hdev->debugfs, data,
+@@ -4614,7 +5701,9 @@ static void btusb_disconnect(struct usb_interface *intf)
+ 	if (data->disconnect)
  		data->disconnect(hdev);
  
++	btusb_ps5_unregister_pm(data);
  	hci_unregister_dev(hdev);
 +	cancel_work_sync(&data->ps5_lk_work);
  
  	if (data->oob_wake_irq) {
  		device_init_wakeup(&data->udev->dev, false);
+@@ -4674,6 +5763,16 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
+ 	     hci_conn_count(data->hdev) || hci_discovery_active(data->hdev)))
+ 		return -EBUSY;
+ 
++	/*
++	 * The USB core refused autosuspend to devices that need a reset on
++	 * resume while btusb had no reset_resume callback.  Keep refusing it:
++	 * btusb_reset_resume() resumes in place only after a rest with the wake
++	 * set.
++	 */
++	if (PMSG_IS_AUTO(message) &&
++	    (data->udev->quirks & USB_QUIRK_RESET_RESUME))
++		return -EBUSY;
++
+ 	if (data->suspend_count++)
+ 		return 0;
+ 
+@@ -4717,6 +5816,18 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
+ 		}
+ 	}
+ 
++	/*
++	 * The IW620 drops off the bus when its suspended link is resumed, so
++	 * its port is powered off for system sleep instead, s2idle included.
++	 * The rest wake needs it too: the IW620 keeps the wake line high while
++	 * a USB host is present, also with its link suspended, and with no host
++	 * it raises the line only for a wake.
++	 */
++	if (data->ps5_port_off && !PMSG_IS_AUTO(message)) {
++		data->udev->do_remote_wakeup = 0;
++		data->udev->port_off_in_sleep = 1;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -4816,6 +5927,25 @@ static int btusb_resume(struct usb_interface *intf)
+ 	return err;
+ }
+ 
++/*
++ * A reset on resume normally means the controller lost its state, and the
++ * interface is probed again.  The PS5 and PS5 Pro modules stay powered
++ * through a rest with their Bluetooth wake set and keep their state across
++ * the bus reset that follows.  Resuming in place keeps the same HCI device,
++ * on the PS5 Pro with the connection that woke the system; the PS5 IW620 is
++ * reset by the HCI core after the wake.
++ */
++static int btusb_reset_resume(struct usb_interface *intf)
++{
++	struct btusb_data *data = usb_get_intfdata(intf);
++
++	if (data->ps5_wake_set && test_bit(0, &btusb_ps5_radio_off))
++		return btusb_resume(intf);
++
++	intf->needs_binding = 1;
++	return 0;
++}
++
+ #ifdef CONFIG_DEV_COREDUMP
+ static void btusb_coredump(struct device *dev)
+ {
+@@ -4833,6 +5963,7 @@ static struct usb_driver btusb_driver = {
+ 	.disconnect	= btusb_disconnect,
+ 	.suspend	= pm_ptr(btusb_suspend),
+ 	.resume		= pm_ptr(btusb_resume),
++	.reset_resume	= pm_ptr(btusb_reset_resume),
+ 	.id_table	= btusb_table,
+ 	.supports_autosuspend = 1,
+ 	.disable_hub_initiated_lpm = 1,
 diff --git a/drivers/firmware/dmi-id.c b/drivers/firmware/dmi-id.c
 index 477a37e2ef80..e1af70946c89 100644
 --- a/drivers/firmware/dmi-id.c
@@ -2017,7 +2581,7 @@ index a3f7dabd4955..77f616a11b1c 100644
   * dmi_name_in_serial - Check if string is in the DMI product serial information
   * @str: string to check for
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
-index a9c6f5d4a639..b18cc215ff8f 100644
+index a9c6f5d4a639..69dffd64b079 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 @@ -269,6 +269,11 @@ extern int amdgpu_ptl;
@@ -2032,7 +2596,7 @@ index a9c6f5d4a639..b18cc215ff8f 100644
  #define AMDGPU_SG_THRESHOLD			(256*1024*1024)
  #define AMDGPU_WAIT_IDLE_TIMEOUT_IN_MS	        3000
  #define AMDGPU_MAX_USEC_TIMEOUT			100000	/* 100 ms */
-@@ -960,6 +965,32 @@ struct amdgpu_device {
+@@ -960,6 +965,41 @@ struct amdgpu_device {
  
  	struct amdgpu_uma_carveout_info uma_info;
  
@@ -2042,9 +2606,18 @@ index a9c6f5d4a639..b18cc215ff8f 100644
 +	/* PS5: GPU memory setup the Linux loader did, restored after rest mode */
 +	u32				ps5_loader_regs[17];
 +	bool				ps5_loader_regs_saved;
-+	/* PS5: a fresh MP3 display TA session for after rest mode */
-+	struct {
-+		struct page	*bufs;		/* ring, command, fence, shared */
++	/* PS5: the MP3 display TA session used after rest mode */
++	struct amdgpu_ps5_mp3 {
++		struct psp_gfx_rb_frame	*ring;
++		struct psp_gfx_cmd_resp	*cmd;
++		u32		*fence;
++		u8		*shared;
++		u64		ring_pa, cmd_pa, fence_pa, shared_pa;
++		u32		session;
++		u8		vmid;		/* for the ring entries */
++		bool		ready;		/* MP3 has the session: commands only */
++		/* without the session from before Linux: our own, set up once */
++		struct page	*bufs;		/* ring, command, fence, shared; kept */
 +		struct page	*staging;	/* binaries are loaded from here */
 +		u64		bin_pa;		/* MP3's binaries */
 +		u32		asd_len, ta_off, ta_len;
@@ -2065,7 +2638,7 @@ index a9c6f5d4a639..b18cc215ff8f 100644
  	/* KFD
  	 * Must be last --ends in a flexible-array member.
  	 */
-@@ -982,6 +1013,36 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
+@@ -982,6 +1022,36 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
  	return adev->ip_versions[ip][inst];
  }
  
@@ -2167,14 +2740,15 @@ index 08ed1eb69558..71d9e999fdc9 100644
  	if (amdgpu_read_platform_bios(adev)) {
  		dev_info(adev->dev, "Fetched VBIOS from platform\n");
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
-index 9269e780feb7..83b5814fa905 100644
+index 9269e780feb7..02c683479a76 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
-@@ -82,6 +82,12 @@
+@@ -82,6 +82,13 @@
  #include "amdgpu_dev_coredump.h"
  
  #include <linux/suspend.h>
 +#ifdef CONFIG_X86_PS5
++#include <linux/iopoll.h>
 +#include <linux/ioport.h>
 +#include <linux/ps5.h>
 +#include <linux/unaligned.h>
@@ -2183,7 +2757,7 @@ index 9269e780feb7..83b5814fa905 100644
  #include <drm/task_barrier.h>
  #include <linux/pm_runtime.h>
  
-@@ -1855,6 +1861,26 @@ static int amdgpu_device_parse_gpu_info_fw(struct amdgpu_device *adev)
+@@ -1855,6 +1862,26 @@ static int amdgpu_device_parse_gpu_info_fw(struct amdgpu_device *adev)
  	case CHIP_CYAN_SKILLFISH:
  		if (adev->discovery.bin)
  			return 0;
@@ -2210,7 +2784,7 @@ index 9269e780feb7..83b5814fa905 100644
  		chip_name = "cyan_skillfish";
  		break;
  	}
-@@ -3025,6 +3051,386 @@ static void amdgpu_device_delay_enable_gfx_off(struct work_struct *work)
+@@ -3025,6 +3052,472 @@ static void amdgpu_device_delay_enable_gfx_off(struct work_struct *work)
  		adev->gfx.gfx_off_state = true;
  }
  
@@ -2262,20 +2836,19 @@ index 9269e780feb7..83b5814fa905 100644
 + * hardware those commands set up, and the loader is not on the wake path.
 + *
 + * MP3 takes commands the way the AMD PSP does: a GPCOM ring in host memory,
-+ * 1 KB commands, the response written back into the command buffer.  A TA's
-+ * shared buffer is fixed when the TA is loaded, so Linux sets MP3 up again
-+ * with buffers of its own, the way it is set up at power-on: a new ring, the
-+ * secure driver (ASD), then the display TA, each copied into a zeroed staging
-+ * buffer first.  MP3 reports where its signed binaries are (in memory the
-+ * firmware keeps for itself): ASD first, the display TA second.  The buffers
-+ * are made before rest mode and freed after the wake.
++ * 1 KB commands, the response written back into the command buffer.  MP3
++ * keeps its ring and TA sessions across rest mode, so after a wake it is
++ * restarted and the display TA gets those commands again, on the same ring
++ * and session.  The ring and buffers MP3 was given before Linux started are
++ * kept from Linux at boot when they can be (ps5_mp3_kept_session()).
++ * Otherwise the first wake sets MP3 up with buffers of its own, the way it is
++ * set up at power-on: a new ring, the secure driver (ASD), then the display
++ * TA, each copied into a zeroed staging buffer first.  MP3 holds on to those
++ * buffers from then on, so they are never freed.  MP3 reports where its
++ * signed binaries are (in memory the firmware keeps for itself): ASD first,
++ * the display TA second.
 + */
-+#define PS5_MP3_RING_CTL	0x5210a00
-+#define PS5_MP3_RING_WPTR	0x5210a0c
-+#define PS5_MP3_RING_RPTR	0x5210a10
-+#define PS5_MP3_RING_LO		0x5210a14
-+#define PS5_MP3_RING_HI		0x5210a18
-+#define PS5_MP3_RING_SIZE	0x5210a1c
++/* the ring registers and TA commands are in <linux/ps5.h> */
 +#define PS5_MP3_BIN_LO		0x5210514
 +#define PS5_MP3_BIN_HI		0x5210518
 +#define PS5_MP3_CMD		0x5210544
@@ -2288,17 +2861,10 @@ index 9269e780feb7..83b5814fa905 100644
 +#define PS5_MP3_BIN_BYTES	0x19000
 +#define PS5_MP3_BIN_MAGIC	0x31535024	/* "$PS1" at +0x10 */
 +
-+#define PS5_MP3_LOAD_TA		1
-+#define PS5_MP3_INVOKE		3
-+#define PS5_MP3_LOAD_ASD	4
-+#define PS5_MP3_TA_CAPS		20
-+#define PS5_MP3_TA_HDCP_PACKET	21
-+#define PS5_MP3_TA_ENABLE_OUT	22
-+
-+/* Buffer layout (below 4 GB, 16 KB each) and the 1 MB staging buffer */
++/* Our own buffers' layout (below 4 GB, 16 KB each) and the 1 MB staging buffer */
 +#define PS5_MP3_RING		0x0000
-+#define PS5_MP3_RING_BYTES	0x1000
 +#define PS5_MP3_CMDBUF		0x4000
++#define PS5_MP3_CMD_BYTES	0x1000
 +#define PS5_MP3_FENCE		0x8000
 +#define PS5_MP3_ASD_SHARED	0xc000
 +#define PS5_MP3_SHARED		0x10000
@@ -2306,26 +2872,66 @@ index 9269e780feb7..83b5814fa905 100644
 +#define PS5_MP3_BUFS_ORDER	5
 +#define PS5_MP3_STAGING_BYTES	0x100000
 +
-+static void amdgpu_ps5_mp3_free(struct amdgpu_device *adev)
++static void amdgpu_ps5_mp3_free_staging(struct amdgpu_device *adev)
 +{
 +	if (adev->ps5_mp3.staging)
 +		__free_pages(adev->ps5_mp3.staging, get_order(PS5_MP3_STAGING_BYTES));
-+	if (adev->ps5_mp3.bufs)
-+		__free_pages(adev->ps5_mp3.bufs, PS5_MP3_BUFS_ORDER);
 +	adev->ps5_mp3.staging = NULL;
-+	adev->ps5_mp3.bufs = NULL;
 +}
 +
-+/* Before rest mode: check MP3's binaries and make the buffers. */
++/* The ring and buffers MP3 was given before Linux started, if Linux kept them. */
++static bool amdgpu_ps5_mp3_keep(struct amdgpu_device *adev)
++{
++	const struct ps5_mp3_session *s = ps5_mp3_kept_session();
++	struct amdgpu_ps5_mp3 *m = &adev->ps5_mp3;
++
++	if (!s)
++		return false;
++	m->ring = memremap(s->ring, PS5_MP3_RING_BYTES, MEMREMAP_WB);
++	m->cmd = memremap(s->cmd, PS5_MP3_CMD_BYTES, MEMREMAP_WB);
++	m->fence = memremap(s->fence, sizeof(u32), MEMREMAP_WB);
++	m->shared = memremap(s->shared, PS5_MP3_SHARED_BYTES, MEMREMAP_WB);
++	if (!m->ring || !m->cmd || !m->fence || !m->shared) {
++		memunmap(m->ring);
++		memunmap(m->cmd);
++		memunmap(m->fence);
++		memunmap(m->shared);
++		m->ring = NULL;
++		m->cmd = NULL;
++		m->fence = NULL;
++		m->shared = NULL;
++		dev_warn(adev->dev, "PS5: MP3 ring %#llx from before Linux not mapped\n",
++			 s->ring);
++		return false;
++	}
++	m->ring_pa = s->ring;
++	m->cmd_pa = s->cmd;
++	m->fence_pa = s->fence;
++	m->shared_pa = s->shared;
++	m->session = s->session;
++	m->vmid = s->vmid;
++	m->ready = true;
++	dev_dbg(adev->dev, "PS5: MP3 ring %#llx and TA session %u from before Linux used after rest mode\n",
++		s->ring, s->session);
++	return true;
++}
++
++/*
++ * Before rest mode: the session to use after the wake, or what setting up our
++ * own needs: MP3's binaries checked, our buffers and the staging buffer.
++ */
 +static void amdgpu_ps5_mp3_prepare(struct amdgpu_device *adev)
 +{
++	struct amdgpu_ps5_mp3 *m = &adev->ps5_mp3;
 +	void __iomem *bin;
 +	u32 len0, off1, len1, magic0, magic1;
-+	u64 pa;
++	u64 pa, bpa;
++	void *b;
 +
-+	if (adev->asic_type != CHIP_CYAN_SKILLFISH)
++	if (adev->asic_type != CHIP_CYAN_SKILLFISH || m->ready || m->staging)
 +		return;
-+	amdgpu_ps5_mp3_free(adev);
++	if (!m->bufs && amdgpu_ps5_mp3_keep(adev))
++		return;
 +	pa = RREG32_PCIE(PS5_MP3_BIN_LO) | (u64)RREG32_PCIE(PS5_MP3_BIN_HI) << 32;
 +	if (!pa || (pa & 0xfff) ||
 +	    region_intersects(pa, PS5_MP3_BIN_BYTES, IORESOURCE_SYSTEM_RAM,
@@ -2352,35 +2958,48 @@ index 9269e780feb7..83b5814fa905 100644
 +			 pa, len0, len1, magic0, magic1);
 +		return;
 +	}
-+	adev->ps5_mp3.bufs = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO,
-+					 PS5_MP3_BUFS_ORDER);
-+	adev->ps5_mp3.staging = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO,
-+					    get_order(PS5_MP3_STAGING_BYTES));
-+	if (!adev->ps5_mp3.bufs || !adev->ps5_mp3.staging) {
-+		amdgpu_ps5_mp3_free(adev);
++	if (!m->bufs) {
++		m->bufs = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO,
++				      PS5_MP3_BUFS_ORDER);
++		if (m->bufs) {
++			b = page_address(m->bufs);
++			bpa = page_to_phys(m->bufs);
++			m->ring = b + PS5_MP3_RING;
++			m->ring_pa = bpa + PS5_MP3_RING;
++			m->cmd = b + PS5_MP3_CMDBUF;
++			m->cmd_pa = bpa + PS5_MP3_CMDBUF;
++			m->fence = b + PS5_MP3_FENCE;
++			m->fence_pa = bpa + PS5_MP3_FENCE;
++			m->shared = b + PS5_MP3_SHARED;
++			m->shared_pa = bpa + PS5_MP3_SHARED;
++			m->vmid = PS5_MP3_VMID;
++			/* the zeroes in memory, where MP3 reads them */
++			clflush_cache_range(b, 1 << (PAGE_SHIFT + PS5_MP3_BUFS_ORDER));
++		}
++	}
++	m->staging = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO,
++				 get_order(PS5_MP3_STAGING_BYTES));
++	if (!m->bufs || !m->staging) {
++		amdgpu_ps5_mp3_free_staging(adev);
 +		dev_warn(adev->dev, "PS5: no memory for the MP3 buffers; no display setup after rest mode\n");
 +		return;
 +	}
-+	adev->ps5_mp3.bin_pa = pa;
-+	adev->ps5_mp3.asd_len = len0;
-+	adev->ps5_mp3.ta_off = off1;
-+	adev->ps5_mp3.ta_len = len1;
++	m->bin_pa = pa;
++	m->asd_len = len0;
++	m->ta_off = off1;
++	m->ta_len = len1;
 +	dev_dbg(adev->dev, "PS5: MP3 binaries at %#llx: ASD %#x bytes, display TA %#x bytes at +%#x; buffers at %#llx, staging at %#llx\n",
-+		pa, len0, len1, off1, (u64)page_to_phys(adev->ps5_mp3.bufs),
-+		(u64)page_to_phys(adev->ps5_mp3.staging));
++		pa, len0, len1, off1, (u64)page_to_phys(m->bufs),
++		(u64)page_to_phys(m->staging));
 +}
 +
-+static u32 amdgpu_ps5_mp3_wait(struct amdgpu_device *adev, u32 reg, u32 mask,
-+			       u32 val, int us)
++/* The register once (value & mask) == val, or after 100 ms. */
++static u32 amdgpu_ps5_mp3_wait(struct amdgpu_device *adev, u32 reg, u32 mask, u32 val)
 +{
-+	u32 v = 0;
++	u32 v;
 +
-+	while (us-- > 0) {
-+		v = RREG32_PCIE(reg);
-+		if ((v & mask) == val)
-+			break;
-+		udelay(1);
-+	}
++	read_poll_timeout(RREG32_PCIE, v, (v & mask) == val, 100, 100000, false,
++			  reg);
 +	return v;
 +}
 +
@@ -2393,126 +3012,166 @@ index 9269e780feb7..83b5814fa905 100644
 +	WREG32_PCIE(PS5_MP3_RING_HI, upper_32_bits(ring_pa));
 +	WREG32_PCIE(PS5_MP3_RING_SIZE, PS5_MP3_RING_BYTES);
 +	WREG32_PCIE(PS5_MP3_RING_CTL, PS5_MP3_INIT_GPCOM_RING);
-+	v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_RING_CTL, 0x80000000, 0x80000000, 100000);
++	v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_RING_CTL, 0x80000000, 0x80000000);
 +	dev_dbg(adev->dev, "PS5: MP3 ring %#llx: reply %#x, wptr %#x, rptr %#x\n",
 +		ring_pa, v, RREG32_PCIE(PS5_MP3_RING_WPTR), RREG32_PCIE(PS5_MP3_RING_RPTR));
 +	return (v & 0x8000ffff) == 0x80000000;
 +}
 +
-+/* One 1 KB command through our ring; 0 once MP3 has answered. */
-+static int amdgpu_ps5_mp3_submit(struct amdgpu_device *adev, const u8 *cmd,
-+				 u32 *session)
++/* The command, zeroed, with its id; the caller fills in the rest. */
++static struct psp_gfx_cmd_resp *amdgpu_ps5_mp3_cmd(struct amdgpu_device *adev,
++						   u32 id)
 +{
-+	u8 *b = page_address(adev->ps5_mp3.bufs);
-+	u64 pa = page_to_phys(adev->ps5_mp3.bufs);
-+	u8 *frame;
-+	u32 wptr, wrap = PS5_MP3_RING_BYTES / 4;
++	struct psp_gfx_cmd_resp *cmd = adev->ps5_mp3.cmd;
++
++	memset(cmd, 0, PS5_MP3_CMD_BYTES);
++	cmd->cmd_id = id;
++	return cmd;
++}
++
++/* amdgpu_ps5_mp3_cmd()'s command through the ring; 0 once MP3 has answered. */
++static int amdgpu_ps5_mp3_submit(struct amdgpu_device *adev, u32 *session)
++{
++	struct amdgpu_ps5_mp3 *m = &adev->ps5_mp3;
++	u32 wptr, wrap = PS5_MP3_RING_BYTES / 4, step = sizeof(*m->ring) / 4;
++	struct psp_gfx_rb_frame *frame;
 +	int i;
 +
 +	wptr = RREG32_PCIE(PS5_MP3_RING_WPTR);
-+	if (wptr >= wrap || (wptr & 0xf))
++	if (wptr >= wrap || wptr % step)
 +		return -EIO;
-+	memset(b + PS5_MP3_CMDBUF, 0, 0x1000);
-+	memcpy(b + PS5_MP3_CMDBUF, cmd, 0x400);
-+	memset(b + PS5_MP3_FENCE, 0, 0x1000);
-+	frame = b + PS5_MP3_RING + (wptr >> 4) * 64;
-+	memset(frame, 0, 64);
-+	put_unaligned_le64(pa + PS5_MP3_CMDBUF, frame);
-+	put_unaligned_le64(pa + PS5_MP3_FENCE, frame + 0xc);
-+	put_unaligned_le32(2, frame + 0x14);
-+	frame[0x20] = PS5_MP3_VMID;
-+	clflush_cache_range(b, 1 << (PAGE_SHIFT + PS5_MP3_BUFS_ORDER));
++	WRITE_ONCE(*m->fence, 0);
++	frame = &m->ring[wptr / step];
++	memset(frame, 0, sizeof(*frame));
++	frame->cmd_buf_addr_lo = lower_32_bits(m->cmd_pa);
++	frame->cmd_buf_addr_hi = upper_32_bits(m->cmd_pa);
++	frame->fence_addr_lo = lower_32_bits(m->fence_pa);
++	frame->fence_addr_hi = upper_32_bits(m->fence_pa);
++	frame->fence_value = PS5_MP3_FENCE_VALUE;
++	frame->vmid = m->vmid;
++	clflush_cache_range(m->cmd, PS5_MP3_CMD_BYTES);
++	clflush_cache_range(m->shared, PS5_MP3_SHARED_BYTES);
++	clflush_cache_range(m->fence, sizeof(u32));
++	clflush_cache_range(frame, sizeof(*frame));
 +	mb();	/* the frame and command in memory before the write pointer moves */
-+	WREG32_PCIE(PS5_MP3_RING_WPTR, (wptr + 0x10) % wrap);
++	WREG32_PCIE(PS5_MP3_RING_WPTR, (wptr + step) % wrap);
 +	for (i = 0; i < 2000; i++) {
-+		clflush_cache_range(b + PS5_MP3_FENCE, 64);
-+		if (get_unaligned_le32(b + PS5_MP3_FENCE) == 2)
++		clflush_cache_range(m->fence, sizeof(u32));
++		if (READ_ONCE(*m->fence) == PS5_MP3_FENCE_VALUE)
 +			break;
 +		usleep_range(1000, 1100);
 +	}
-+	clflush_cache_range(b + PS5_MP3_CMDBUF, 0x400);
++	clflush_cache_range(m->cmd, sizeof(*m->cmd));
 +	if (session)
-+		*session = get_unaligned_le32(b + PS5_MP3_CMDBUF + 0x364);
++		*session = m->cmd->resp.session_id;
 +	dev_dbg(adev->dev, "PS5: MP3 command %u: %s after %d ms, wptr %#x, rptr %#x, response %*ph\n",
-+		get_unaligned_le32(cmd + 8), i < 2000 ? "done" : "no answer", i,
++		m->cmd->cmd_id, i < 2000 ? "done" : "no answer", i,
 +		RREG32_PCIE(PS5_MP3_RING_WPTR), RREG32_PCIE(PS5_MP3_RING_RPTR),
-+		32, b + PS5_MP3_CMDBUF + 0x360);
++		32, &m->cmd->resp);
 +	/* only a missing answer stops the setup; the status is logged */
 +	return i == 2000 ? -ETIMEDOUT : 0;
 +}
 +
 +/* Load one binary from MP3's region through the zeroed staging buffer. */
 +static int amdgpu_ps5_mp3_load(struct amdgpu_device *adev, void __iomem *bin,
-+			       u32 id, u32 off, u32 len, u32 shared, u32 *session)
++			       u32 id, u32 off, u32 len, u64 shared_pa, u32 *session)
 +{
-+	u8 cmd[0x400];
++	struct psp_gfx_cmd_load_ta *ta = &amdgpu_ps5_mp3_cmd(adev, id)->cmd.cmd_load_ta;
++	u8 *staging = page_address(adev->ps5_mp3.staging);
++	u64 staging_pa = page_to_phys(adev->ps5_mp3.staging);
 +
-+	memset(page_address(adev->ps5_mp3.staging), 0, PS5_MP3_STAGING_BYTES);
-+	memcpy_fromio(page_address(adev->ps5_mp3.staging), bin + off, len);
-+	clflush_cache_range(page_address(adev->ps5_mp3.staging), PS5_MP3_STAGING_BYTES);
-+	memset(cmd, 0, sizeof(cmd));
-+	put_unaligned_le32(id, cmd + 8);
-+	put_unaligned_le64(page_to_phys(adev->ps5_mp3.staging), cmd + 0x1c);
-+	put_unaligned_le32(len, cmd + 0x24);
-+	put_unaligned_le64(page_to_phys(adev->ps5_mp3.bufs) + shared, cmd + 0x28);
-+	put_unaligned_le32(PS5_MP3_SHARED_BYTES, cmd + 0x30);
-+	return amdgpu_ps5_mp3_submit(adev, cmd, session);
++	memset(staging, 0, PS5_MP3_STAGING_BYTES);
++	memcpy_fromio(staging, bin + off, len);
++	clflush_cache_range(staging, PS5_MP3_STAGING_BYTES);
++	ta->app_phy_addr_lo = lower_32_bits(staging_pa);
++	ta->app_phy_addr_hi = upper_32_bits(staging_pa);
++	ta->app_len = len;
++	ta->cmd_buf_phy_addr_lo = lower_32_bits(shared_pa);
++	ta->cmd_buf_phy_addr_hi = upper_32_bits(shared_pa);
++	ta->cmd_buf_len = PS5_MP3_SHARED_BYTES;
++	return amdgpu_ps5_mp3_submit(adev, session);
++}
++
++/* First wake without the session from before Linux: our own ring, ASD and TA. */
++static int amdgpu_ps5_mp3_setup(struct amdgpu_device *adev)
++{
++	struct amdgpu_ps5_mp3 *m = &adev->ps5_mp3;
++	void __iomem *bin;
++	u32 v, session = 0;
++	int r;
++
++	/* our ring; MP3 still holds its old one, so drop that first */
++	if (!amdgpu_ps5_mp3_ring(adev, m->ring_pa)) {
++		WREG32_PCIE(PS5_MP3_RING_CTL, PS5_MP3_DESTROY_RINGS);
++		v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_RING_CTL, 0x80000000, 0x80000000);
++		dev_dbg(adev->dev, "PS5: MP3 destroy rings: reply %#x\n", v);
++		if ((v & 0x8000ffff) != 0x80000000 ||
++		    !amdgpu_ps5_mp3_ring(adev, m->ring_pa))
++			return -EIO;
++	}
++
++	/* secure driver, then the display TA (a new session), as at power-on */
++	bin = ioremap(m->bin_pa, PS5_MP3_BIN_BYTES);
++	if (!bin)
++		return -ENOMEM;
++	r = amdgpu_ps5_mp3_load(adev, bin, GFX_CMD_ID_LOAD_ASD, 0, m->asd_len,
++				page_to_phys(m->bufs) + PS5_MP3_ASD_SHARED, NULL);
++	if (r >= 0)
++		r = amdgpu_ps5_mp3_load(adev, bin, GFX_CMD_ID_LOAD_TA, m->ta_off,
++					m->ta_len, m->shared_pa, &session);
++	iounmap(bin);
++	if (r < 0)
++		return r;
++	m->session = session;
++	m->ready = true;
++	amdgpu_ps5_mp3_free_staging(adev);	/* only the loads read it */
++	return 0;
 +}
 +
 +/* After rest mode: what the loader has MP3 do before Linux starts. */
-+static void amdgpu_ps5_mp3_resume(struct amdgpu_device *adev)
++static int amdgpu_ps5_mp3_resume(struct amdgpu_device *adev)
 +{
-+	void __iomem *bin;
-+	u8 *b, *sh, cmd[0x400];
-+	u32 v, st, session = 0, id;
-+	u64 pa;
++	struct amdgpu_ps5_mp3 *m = &adev->ps5_mp3;
++	bool fresh = !m->ready;
++	struct psp_gfx_cmd_invoke_cmd *invoke;
++	u32 v, st, id, wptr, rptr;
++	u64 ring;
++	u8 *sh;
 +	int r;
 +
-+	if (!adev->ps5_mp3.bufs)
-+		return;
-+	b = page_address(adev->ps5_mp3.bufs);
-+	sh = b + PS5_MP3_SHARED;
-+	pa = page_to_phys(adev->ps5_mp3.bufs);
++	if (!m->ready && !m->staging)
++		return 0;	/* amdgpu_ps5_mp3_prepare() said why */
 +
 +	/* restart MP3 (vmid 0, command 5), as the loader does */
 +	WREG32_PCIE(PS5_MP3_ARG, 0);
 +	WREG32_PCIE(PS5_MP3_CMD, 0x50000);
-+	v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_CMD, 0x80000000, 0x80000000, 100000);
-+	st = amdgpu_ps5_mp3_wait(adev, PS5_MP3_STATE, 0xff0000, 0x70000, 100000);
-+	dev_dbg(adev->dev, "PS5: MP3 restart: reply %#x, state %#x, old ring %#x%08x, %#x/%#x\n",
-+		v, st, RREG32_PCIE(PS5_MP3_RING_HI), RREG32_PCIE(PS5_MP3_RING_LO),
-+		RREG32_PCIE(PS5_MP3_RING_WPTR), RREG32_PCIE(PS5_MP3_RING_RPTR));
++	v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_CMD, 0x80000000, 0x80000000);
++	st = amdgpu_ps5_mp3_wait(adev, PS5_MP3_STATE, 0xff0000, 0x70000);
++	ring = RREG32_PCIE(PS5_MP3_RING_LO) | (u64)RREG32_PCIE(PS5_MP3_RING_HI) << 32;
++	wptr = RREG32_PCIE(PS5_MP3_RING_WPTR);
++	rptr = RREG32_PCIE(PS5_MP3_RING_RPTR);
++	dev_dbg(adev->dev, "PS5: MP3 restart: reply %#x, state %#x, ring %#llx, %#x/%#x\n",
++		v, st, ring, wptr, rptr);
 +	if (!(v & 0x80000000))
-+		return;
++		return -ETIMEDOUT;
 +
-+	/* our ring; MP3 still holds its old one, so drop that first */
-+	if (!amdgpu_ps5_mp3_ring(adev, pa + PS5_MP3_RING)) {
-+		WREG32_PCIE(PS5_MP3_RING_CTL, PS5_MP3_DESTROY_RINGS);
-+		v = amdgpu_ps5_mp3_wait(adev, PS5_MP3_RING_CTL, 0x80000000, 0x80000000, 100000);
-+		dev_dbg(adev->dev, "PS5: MP3 destroy rings: reply %#x\n", v);
-+		if ((v & 0x8000ffff) != 0x80000000 ||
-+		    !amdgpu_ps5_mp3_ring(adev, pa + PS5_MP3_RING))
-+			return;
++	if (!m->ready) {
++		r = amdgpu_ps5_mp3_setup(adev);
++		if (r)
++			return r;
++	} else if (ring != m->ring_pa || wptr != rptr) {
++		/* MP3 is not idle on the ring it had before rest mode */
++		return -EBUSY;
 +	}
 +
-+	/* secure driver, then the display TA (a new session), as at power-on */
-+	bin = ioremap(adev->ps5_mp3.bin_pa, PS5_MP3_BIN_BYTES);
-+	if (!bin)
-+		return;
-+	r = amdgpu_ps5_mp3_load(adev, bin, PS5_MP3_LOAD_ASD, 0, adev->ps5_mp3.asd_len,
-+				PS5_MP3_ASD_SHARED, NULL);
-+	if (r >= 0)
-+		r = amdgpu_ps5_mp3_load(adev, bin, PS5_MP3_LOAD_TA, adev->ps5_mp3.ta_off,
-+					adev->ps5_mp3.ta_len, PS5_MP3_SHARED, &session);
-+	iounmap(bin);
-+	if (r < 0)
-+		return;
-+
 +	/*
-+	 * As at power-on: capabilities of output 0 (no sink queried: 0x17), then
-+	 * the HDCP packet (mode 1); then, as the loader does, enable output 0.
++	 * A newly loaded TA first gets the capabilities of output 0 (no sink
++	 * queried: 0x17), as at power-on.  Then, as the loader does: the HDCP
++	 * packet (mode 1), and enable output 0.
 +	 */
-+	for (id = PS5_MP3_TA_CAPS; id <= PS5_MP3_TA_ENABLE_OUT; id++) {
++	sh = m->shared;
++	for (id = fresh ? PS5_MP3_TA_CAPS : PS5_MP3_TA_HDCP_PACKET;
++	     id <= PS5_MP3_TA_ENABLE_OUT; id++) {
 +		memset(sh, 0, 0x2818);
 +		put_unaligned_le32(id, sh);
 +		if (id == PS5_MP3_TA_CAPS) {
@@ -2521,28 +3180,30 @@ index 9269e780feb7..83b5814fa905 100644
 +		} else {
 +			put_unaligned_le32(1, sh + 0xc + 4);	/* mode / enable */
 +		}
-+		memset(cmd, 0, sizeof(cmd));
-+		put_unaligned_le32(PS5_MP3_INVOKE, cmd + 8);
-+		put_unaligned_le32(session, cmd + 0x1c);
-+		put_unaligned_le32(id, cmd + 0x20);
-+		r = amdgpu_ps5_mp3_submit(adev, cmd, NULL);
++		invoke = &amdgpu_ps5_mp3_cmd(adev, GFX_CMD_ID_INVOKE_CMD)->cmd.cmd_invoke_cmd;
++		invoke->session_id = m->session;
++		invoke->ta_cmd_id = id;
++		r = amdgpu_ps5_mp3_submit(adev, NULL);
 +		clflush_cache_range(sh + 0x1410, 64);
 +		dev_dbg(adev->dev, "PS5: MP3 TA command %u on session %u: %d, out %*ph\n",
-+			id, session, r, 16, sh + 0x1410);
++			id, m->session, r, 16, sh + 0x1410);
 +		if (r < 0)
-+			return;
++			return r;
 +	}
++	return 0;
 +}
 +
 +/* After rest mode: true if the GPU must be posted again. */
 +static bool amdgpu_ps5_restore_loader_regs(struct amdgpu_device *adev)
 +{
-+	int i;
++	int i, r;
 +
 +	if (!adev->ps5_loader_regs_saved || !pm_resume_via_firmware())
 +		return false;
 +	/* the loader's order: MP3 display setup, HDMI bridge video setup, GPU memory */
-+	amdgpu_ps5_mp3_resume(adev);
++	r = amdgpu_ps5_mp3_resume(adev);
++	if (r)
++		dev_warn(adev->dev, "PS5: MP3 display setup after rest mode failed: %d\n", r);
 +	sceHdmiInitVideoConfig();
 +	/*
 +	 * The compute engines lost their power with the rest of the GPU, so the
@@ -2586,7 +3247,6 @@ index 9269e780feb7..83b5814fa905 100644
 +static void amdgpu_ps5_save_loader_regs(struct amdgpu_device *adev) { }
 +static bool amdgpu_ps5_restore_loader_regs(struct amdgpu_device *adev) { return false; }
 +static void amdgpu_ps5_mp3_prepare(struct amdgpu_device *adev) { }
-+static void amdgpu_ps5_mp3_free(struct amdgpu_device *adev) { }
 +static bool amdgpu_ps5_s3_keep_block(struct amdgpu_device *adev,
 +				     enum amd_ip_block_type type)
 +{
@@ -2597,7 +3257,7 @@ index 9269e780feb7..83b5814fa905 100644
  /**
   * amdgpu_device_ip_suspend_phase1 - run suspend for hardware IPs (phase 1)
   *
-@@ -3154,6 +3560,13 @@ static int amdgpu_device_ip_suspend_phase2(struct amdgpu_device *adev)
+@@ -3154,6 +3647,13 @@ static int amdgpu_device_ip_suspend_phase2(struct amdgpu_device *adev)
  		    adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_PSP)
  			continue;
  
@@ -2611,7 +3271,7 @@ index 9269e780feb7..83b5814fa905 100644
  		r = amdgpu_ip_block_suspend(&adev->ip_blocks[i]);
  		if (r)
  			goto unwind;
-@@ -3722,6 +4135,18 @@ static int amdgpu_device_sys_interface_init(struct amdgpu_device *adev)
+@@ -3722,6 +4222,18 @@ static int amdgpu_device_sys_interface_init(struct amdgpu_device *adev)
  	amdgpu_uma_sysfs_init(adev);
  	amdgpu_ptl_sysfs_init(adev);
  
@@ -2630,7 +3290,7 @@ index 9269e780feb7..83b5814fa905 100644
  	return r;
  }
  
-@@ -3742,6 +4167,12 @@ static void amdgpu_device_sys_interface_fini(struct amdgpu_device *adev)
+@@ -3742,6 +4254,12 @@ static void amdgpu_device_sys_interface_fini(struct amdgpu_device *adev)
  	amdgpu_xcp_sysfs_fini(adev);
  	amdgpu_uma_sysfs_fini(adev);
  	amdgpu_ptl_sysfs_fini(adev);
@@ -2643,7 +3303,7 @@ index 9269e780feb7..83b5814fa905 100644
  }
  
  static bool
-@@ -3848,6 +4279,9 @@ int amdgpu_device_init(struct amdgpu_device *adev,
+@@ -3848,6 +4366,9 @@ int amdgpu_device_init(struct amdgpu_device *adev,
  		return r;
  
  	spin_lock_init(&adev->mmio_idx_lock);
@@ -2653,7 +3313,7 @@ index 9269e780feb7..83b5814fa905 100644
  	spin_lock_init(&adev->mm_stats.lock);
  	spin_lock_init(&adev->virt.rlcg_reg_lock);
  	spin_lock_init(&adev->wb.lock);
-@@ -3955,6 +4389,7 @@ int amdgpu_device_init(struct amdgpu_device *adev,
+@@ -3955,6 +4476,7 @@ int amdgpu_device_init(struct amdgpu_device *adev,
  	amdgpu_device_check_iommu_direct_map(adev);
  
  	/* early init functions */
@@ -2661,7 +3321,7 @@ index 9269e780feb7..83b5814fa905 100644
  	r = amdgpu_device_ip_early_init(adev);
  	if (r)
  		return r;
-@@ -4539,6 +4974,9 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
+@@ -4539,6 +5061,9 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
  
  	adev->in_suspend = true;
  
@@ -2671,19 +3331,18 @@ index 9269e780feb7..83b5814fa905 100644
  	if (amdgpu_sriov_vf(adev)) {
  		if (!adev->in_runpm)
  			amdgpu_amdkfd_suspend_process(adev);
-@@ -4694,6 +5132,11 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
+@@ -4694,6 +5219,10 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
  	if (adev->in_s0ix)
  		amdgpu_dpm_gfx_state_change(adev, sGpuChangeState_D0Entry);
  
 +	/* PS5 rest mode cut the power: memory setup back first, then post again */
 +	if (amdgpu_ps5_restore_loader_regs(adev))
 +		adev->has_hw_reset = true;
-+	amdgpu_ps5_mp3_free(adev);
 +
  	/* post card */
  	if (amdgpu_device_need_post(adev)) {
  		r = amdgpu_device_asic_init(adev);
-@@ -4897,6 +5340,12 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
+@@ -4897,6 +5426,12 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
  	if (amdgpu_gpu_recovery == 0)
  		goto disabled;
  
@@ -6760,10 +7419,10 @@ index 000000000000..119cdcd49a63
 +#endif /* _MTS_H */
 diff --git a/drivers/net/phy/mts/mts_main.c b/drivers/net/phy/mts/mts_main.c
 new file mode 100644
-index 000000000000..71d3dbba9d29
+index 000000000000..4231938d0633
 --- /dev/null
 +++ b/drivers/net/phy/mts/mts_main.c
-@@ -0,0 +1,954 @@
+@@ -0,0 +1,958 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PlayStation 5 Gigabit Ethernet driver
@@ -7480,6 +8139,10 @@ index 000000000000..71d3dbba9d29
 +{
 +	struct gbe_priv *p = netdev_priv(dev);
 +
++	/* stopped already: suspended, and the resume failed */
++	if (!netif_device_present(dev))
++		return 0;
++
 +	netif_stop_queue(dev);
 +	netif_carrier_off(dev);
 +
@@ -7649,8 +8312,8 @@ index 000000000000..71d3dbba9d29
 +
 +	rtnl_lock();
 +	if (netif_running(netdev)) {
-+		netif_device_detach(netdev);
 +		gbe_stop(netdev);
++		netif_device_detach(netdev);
 +	}
 +	rtnl_unlock();
 +	return 0;
@@ -8129,53 +8792,137 @@ index 000000000000..91fedcca4589
 +	return 0;
 +}
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
-index d2c0a78ae9f2..cbc173a600f5 100644
+index d2c0a78ae9f2..88026ed65de3 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
-@@ -826,6 +826,7 @@ static int _mt7925_pci_resume(struct device *device, bool restore)
- 	struct mt76_dev *mdev = pci_get_drvdata(pdev);
- 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
- 	struct mt76_connac_pm *pm = &dev->pm;
-+	bool ps5_reload = false;
- 	int i, err, ret;
+@@ -4,6 +4,8 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
++#include <linux/rtnetlink.h>
++#include <linux/suspend.h>
  
- 	dev->hif_idle = false;
-@@ -833,6 +834,20 @@ static int _mt7925_pci_resume(struct device *device, bool restore)
- 	if (err < 0)
- 		goto failed;
+ #include "mt7925.h"
+ #include "mac.h"
+@@ -919,7 +921,118 @@ static struct pci_driver mt7925_pci_driver = {
+ 	.driver.pm	= pm_sleep_ptr(&mt7925_pm_ops),
+ };
  
++#if IS_ENABLED(CONFIG_X86_PS5)
++/*
++ * PS5 rest mode either powers the Wi-Fi/Bluetooth module off or, for
++ * Bluetooth wake, keeps it powered while the console sleeps.  The resume
++ * path cannot get the Wi-Fi firmware running again from the second state,
++ * so the device is released before rest mode and probed again after it,
++ * the way it comes up on boot.
++ */
++static struct device *mt7925_ps5_rest_dev;
++
++static int mt7925_ps5_rest_find(struct device *dev, void *data)
++{
++	*(struct device **)data = get_device(dev);
++	return 1;
++}
++
++static void mt7925_ps5_rest_release(void)
++{
++	struct device *dev = NULL;
++
++	if (driver_for_each_device(&mt7925_pci_driver.driver, NULL, &dev,
++				   mt7925_ps5_rest_find) != 1)
++		return;
++
 +	/*
-+	 * PS5 rest mode resets the Wi-Fi module: its firmware is no longer
-+	 * ready and would never answer the resume command.  Load it again,
-+	 * as after hibernation, instead of waiting for it.
++	 * Close every interface, the P2P device included, while firmware
++	 * replies are still handled.  The remove path ignores them, so each
++	 * command it sent would only wait for its timeout.
 +	 */
-+	if (IS_ENABLED(CONFIG_X86_PS5) && !restore &&
-+	    (mt76_rr(dev, MT_CONN_ON_MISC) & MT_TOP_MISC2_FW_N9_RDY) !=
-+	    MT_TOP_MISC2_FW_N9_RDY) {
-+		dev_info(mdev->dev, "firmware not running after resume (%#x), loading it again\n",
-+			 mt76_rr(dev, MT_CONN_ON_MISC));
-+		restore = true;
-+		ps5_reload = true;
++	device_lock(dev);
++	if (dev->driver == &mt7925_pci_driver.driver) {
++		struct mt76_dev *mdev = dev_get_drvdata(dev);
++
++		rtnl_lock();
++		cfg80211_shutdown_all_interfaces(mdev->hw->wiphy);
++		rtnl_unlock();
 +	}
++	device_unlock(dev);
 +
- 	mt792x_wpdma_reinit_cond(dev);
- 
- 	/* enable interrupt */
-@@ -883,6 +898,14 @@ static int _mt7925_pci_resume(struct device *device, bool restore)
- 	if (err < 0 || restore)
- 		mt792x_reset(&dev->mt76);
- 
-+	/*
-+	 * The reload runs in the reset work.  Wait for it here: the wiphy
-+	 * resumes as soon as this returns, and its first commands time out
-+	 * if they reach the module before the firmware runs again.
-+	 */
-+	if (ps5_reload)
-+		flush_work(&dev->reset_work);
++	device_release_driver(dev);
++	mt7925_ps5_rest_dev = dev;
++}
 +
- 	return err;
- }
++static void mt7925_ps5_rest_probe(void)
++{
++	struct device *dev = mt7925_ps5_rest_dev;
++	int ret;
++
++	if (!dev)
++		return;
++
++	mt7925_ps5_rest_dev = NULL;
++	ret = device_attach(dev);
++	if (ret <= 0)
++		dev_err(dev, "not probed again after rest mode (%d)\n", ret);
++	put_device(dev);
++}
++
++static int mt7925_ps5_pm_notify(struct notifier_block *nb,
++				unsigned long action, void *unused)
++{
++	switch (action) {
++	case PM_SUSPEND_PREPARE:
++		if (pm_suspend_entering_state() == PM_SUSPEND_MEM)
++			mt7925_ps5_rest_release();
++		break;
++	case PM_POST_SUSPEND:
++		mt7925_ps5_rest_probe();
++		break;
++	}
++	return NOTIFY_DONE;
++}
++
++/* Ahead of the Bluetooth notifiers, which set up the wake. */
++static struct notifier_block mt7925_ps5_pm_nb = {
++	.notifier_call = mt7925_ps5_pm_notify,
++	.priority = 20,
++};
++
++static const struct pci_device_id mt7925_ps5_salina[] __initconst = {
++	{ PCI_DEVICE(PCI_VENDOR_ID_SONY, PCI_DEVICE_ID_PS5_SALINA_XHCI) },
++	{ }
++};
++
++static int __init mt7925_pci_init(void)
++{
++	int ret;
++
++	ret = pci_register_driver(&mt7925_pci_driver);
++	if (ret)
++		return ret;
++
++	/* On the PS5 only */
++	if (pci_dev_present(mt7925_ps5_salina))
++		register_pm_notifier(&mt7925_ps5_pm_nb);
++	return 0;
++}
++module_init(mt7925_pci_init);
++
++static void __exit mt7925_pci_exit(void)
++{
++	unregister_pm_notifier(&mt7925_ps5_pm_nb);
++	if (mt7925_ps5_rest_dev) {
++		put_device(mt7925_ps5_rest_dev);
++		mt7925_ps5_rest_dev = NULL;
++	}
++	pci_unregister_driver(&mt7925_pci_driver);
++}
++module_exit(mt7925_pci_exit);
++#else
+ module_pci_driver(mt7925_pci_driver);
++#endif
  
+ MODULE_DEVICE_TABLE(pci, mt7925_pci_device_table);
+ MODULE_FIRMWARE(MT7925_FIRMWARE_WM);
 diff --git a/drivers/pci/pci.c b/drivers/pci/pci.c
 index d79d2ee4ac69..dee2e2a6102d 100644
 --- a/drivers/pci/pci.c
@@ -10176,10 +10923,10 @@ index 000000000000..1c9a01262122
 +#endif /* _AUTOSERVO_PARAM_H */
 diff --git a/drivers/ps5/buzzer.c b/drivers/ps5/buzzer.c
 new file mode 100644
-index 000000000000..277b122fdc5c
+index 000000000000..3ea8f4e613af
 --- /dev/null
 +++ b/drivers/ps5/buzzer.c
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,335 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -10199,6 +10946,7 @@ index 000000000000..277b122fdc5c
 +#include <linux/device.h>
 +#include <linux/workqueue.h>
 +#include <linux/atomic.h>
++#include <linux/suspend.h>
 +#include <linux/ps5.h>
 +
 +#define BUZZER_IOC_MAGIC	'B'
@@ -10437,6 +11185,26 @@ index 000000000000..277b122fdc5c
 +	.attrs = buzz_attrs,
 +};
 +
++/* Beep once the system is back from rest mode. */
++#undef MODULE_PARAM_PREFIX
++#define MODULE_PARAM_PREFIX "ps5_buzzer."
++static bool resume_beep = true;
++module_param(resume_beep, bool, 0644);
++MODULE_PARM_DESC(resume_beep, "Beep after a wake from rest mode (default: true)");
++
++static int ps5_buzzer_pm_notify(struct notifier_block *nb,
++				unsigned long action, void *unused)
++{
++	if (action == PM_POST_SUSPEND && READ_ONCE(resume_beep) &&
++	    pm_resume_via_firmware() && spcie_is_initialized())
++		ps5_buzz_raw(PS5_BUZZ_SHORT);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block ps5_buzzer_pm_nb = {
++	.notifier_call = ps5_buzzer_pm_notify,
++};
++
 +static int __init ps5_buzzer_init(void)
 +{
 +	int ret;
@@ -10464,6 +11232,7 @@ index 000000000000..277b122fdc5c
 +	if (ret)
 +		goto err_input;
 +
++	register_pm_notifier(&ps5_buzzer_pm_nb);
 +	return 0;
 +
 +err_input:
@@ -10478,6 +11247,7 @@ index 000000000000..277b122fdc5c
 +
 +static void __exit ps5_buzzer_exit(void)
 +{
++	unregister_pm_notifier(&ps5_buzzer_pm_nb);
 +	play_stop();
 +	if (snd_idev)
 +		input_unregister_device(snd_idev);
@@ -15266,7 +16036,7 @@ index 000000000000..38cfacb315b2
 +obj-y += core.o presets.o
 diff --git a/drivers/ps5/led/core.c b/drivers/ps5/led/core.c
 new file mode 100644
-index 000000000000..c6bede3d835e
+index 000000000000..b40f77307a59
 --- /dev/null
 +++ b/drivers/ps5/led/core.c
 @@ -0,0 +1,242 @@
@@ -15306,11 +16076,11 @@ index 000000000000..c6bede3d835e
 + */
 +#undef MODULE_PARAM_PREFIX
 +#define MODULE_PARAM_PREFIX "ps5_led."
-+static char ps5_led_suspend_preset[32] = "orange_breathe";
++static char ps5_led_suspend_preset[32] = "orange_rest";
 +module_param_string(suspend_preset, ps5_led_suspend_preset,
 +		    sizeof(ps5_led_suspend_preset), 0644);
 +MODULE_PARM_DESC(suspend_preset,
-+		 "Light bar preset while the system suspends (default: orange_breathe, empty: unchanged)");
++		 "Light bar preset while the system suspends (default: orange_rest, empty: unchanged)");
 +
 +/*
 + * From suspend prepare to post suspend the suspend preset is shown, and
@@ -15514,10 +16284,10 @@ index 000000000000..c6bede3d835e
 +MODULE_ALIAS("platform:ps5-led");
 diff --git a/drivers/ps5/led/presets.c b/drivers/ps5/led/presets.c
 new file mode 100644
-index 000000000000..0746ccaadf6b
+index 000000000000..1e802cb21658
 --- /dev/null
 +++ b/drivers/ps5/led/presets.c
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,325 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/module.h>
@@ -15682,6 +16452,24 @@ index 000000000000..0746ccaadf6b
 +	0x11, 0x01, 0x02, 0x00, 0x06, 0x02, 0x15,
 +};
 +
++/*
++ * Fades to orange and holds it, so the light bar stays lit in rest mode:
++ * eight steps like the breathe presets, one fade and seven holds.
++ */
++static const u8 payload_orange_rest[] = {
++	0x03, 0x00, 0x00, 0x00,
++	0x10, 0x01, 0x02, 0x00, 0x05, 0x03, 0x00,
++	0x11, 0x01, 0x02, 0x00, 0x05, 0x03, 0x00,
++	0xf2, 0x08, 0x02, 0xff, 0x05, 0x03, 0x00,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++	0x00, 0xff, 0x01, 0xff, 0xff,
++};
++
 +static const u8 payload_pink_breathe[] = {
 +	0x03, 0x00, 0x00, 0x00,
 +	0x12, 0x08, BREATHE_SLOW,
@@ -15786,6 +16574,7 @@ index 000000000000..0746ccaadf6b
 +	PRESET(blue_breathe),
 +	PRESET(white_breathe),
 +	PRESET(orange_breathe),
++	PRESET(orange_rest),
 +	PRESET(pink_breathe),
 +	PRESET(pink_breathe_fast),
 +	PRESET(salmon_pink_breathe),
@@ -18597,20 +19386,20 @@ index 000000000000..69a4552233a9
 +}
 diff --git a/drivers/ps5/sleep/Makefile b/drivers/ps5/sleep/Makefile
 new file mode 100644
-index 000000000000..1d9e8c2e9aa6
+index 000000000000..3960a6cc4de5
 --- /dev/null
 +++ b/drivers/ps5/sleep/Makefile
 @@ -0,0 +1,4 @@
 +# SPDX-License-Identifier: GPL-2.0
 +# System sleep and rest mode (S3), one object: parameters are ps5_sleep.*
 +obj-y += ps5_sleep.o
-+ps5_sleep-y := core.o rest.o image.o offsets.o emc.o psp.o wake.o
++ps5_sleep-y := core.o rest.o image.o offsets.o emc.o psp.o wake.o mp3.o
 diff --git a/drivers/ps5/sleep/core.c b/drivers/ps5/sleep/core.c
 new file mode 100644
-index 000000000000..1ed22731734a
+index 000000000000..3b113a7ee814
 --- /dev/null
 +++ b/drivers/ps5/sleep/core.c
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,185 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PS5 / PS5 Pro system sleep.
@@ -18654,13 +19443,25 @@ index 000000000000..1ed22731734a
 + */
 +static bool s3_resume_enabled;
 +
++/*
++ * An early parameter: with rest mode on, the wake path's carrier page and the
++ * pages of MP3's display session are reserved here, before the first boot
++ * allocation can land in them.
++ */
 +static int __init ps5_sleep_s3_resume_setup(char *s)
 +{
-+	if (kstrtobool(s, &s3_resume_enabled))
-+		pr_warn("S3_RESUME_ENABLED=%s not understood\n", s);
-+	return 1;
++	if (!s || kstrtobool(s, &s3_resume_enabled)) {
++		pr_warn("S3_RESUME_ENABLED=%s not understood\n", s ?: "");
++		return 0;
++	}
++	if (s3_resume_enabled &&
++	    boot_params.hdr.hardware_subarch == X86_SUBARCH_PS5) {
++		ps5r_carrier_reserve();
++		ps5r_mp3_reserve();
++	}
++	return 0;
 +}
-+__setup("S3_RESUME_ENABLED=", ps5_sleep_s3_resume_setup);
++early_param("S3_RESUME_ENABLED", ps5_sleep_s3_resume_setup);
 +
 +/*
 + * rest.c is set up.  Waking from rest mode into Linux needs its preparation
@@ -18786,16 +19587,16 @@ index 000000000000..1ed22731734a
 +late_initcall(ps5_sleep_init);
 diff --git a/drivers/ps5/sleep/emc.c b/drivers/ps5/sleep/emc.c
 new file mode 100644
-index 000000000000..b8c84f348897
+index 000000000000..690ad80858e1
 --- /dev/null
 +++ b/drivers/ps5/sleep/emc.c
 @@ -0,0 +1,206 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Southbridge (EMC) messages before a rest: standby entry, power mode
-+ * changes, S3 suspend start, boot message, then the suspend messages Linux
-+ * does not send itself.  The light bar is left to ps5-led.  A message the
-+ * EMC does not answer stops the preparation.
++ * changes, S3 suspend start, boot message, the suspend messages Linux does
++ * not send itself, then the BD finalize.  The light bar is left to ps5-led.
++ * A message the EMC does not answer stops the preparation.
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
@@ -18841,8 +19642,8 @@ index 000000000000..b8c84f348897
 +		pr_err("%s: %02x-%02x %*phN.. -> %d\n", what, svc, type,
 +		       (int)min_t(size_t, n, 4), data, ret);
 +	else
-+		pr_debug("%s: %02x-%02x %*phN.. -> %d, reply %*phN\n", what, svc,
-+			 type, (int)min_t(size_t, n, 4), data, ret,
++		pr_debug("%s: %02x-%02x %*phN.., reply %*phN\n", what, svc,
++			 type, (int)min_t(size_t, n, 4), data,
 +			 (int)min_t(size_t, dn, 8), msg->data);
 +	kfree(buf);
 +	return ret;
@@ -18998,7 +19799,7 @@ index 000000000000..b8c84f348897
 +}
 diff --git a/drivers/ps5/sleep/image.c b/drivers/ps5/sleep/image.c
 new file mode 100644
-index 000000000000..a52286887c75
+index 000000000000..067a28e1fe6f
 --- /dev/null
 +++ b/drivers/ps5/sleep/image.c
 @@ -0,0 +1,160 @@
@@ -19059,7 +19860,7 @@ index 000000000000..a52286887c75
 +		return -ENOMEM;
 +	if (memcmp(m + 0xf7c, "SSLP", 4)) {
 +		memunmap(m);
-+		pr_err("no boot parameter block at 0x9bf7c\n");
++		pr_err("no boot parameter block at %#x\n", PS5_BOOTPARAM_PA + 0xf7c);
 +		return -ENODEV;
 +	}
 +	seed = get_unaligned_le32(m + 0xf7c + 0x12c);
@@ -19162,12 +19963,190 @@ index 000000000000..a52286887c75
 +		 s->text_pa, s->text_va, ps5r_off->text_size);
 +	return 0;
 +}
+diff --git a/drivers/ps5/sleep/mp3.c b/drivers/ps5/sleep/mp3.c
+new file mode 100644
+index 000000000000..64ef0355ed54
+--- /dev/null
++++ b/drivers/ps5/sleep/mp3.c
+@@ -0,0 +1,172 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Rest mode: the MP3 display TA session that is set up before Linux starts.
++ *
++ * Before Linux starts, MP3 is given a command ring, a command buffer, a fence
++ * and a shared buffer for its display TA session.  MP3 keeps the ring and the
++ * session across rest mode, so after a wake amdgpu only restarts MP3 and sends
++ * the display TA its commands again, on the same ring and session.  Linux
++ * sees those pages as free RAM.  With rest mode on, they are found here from
++ * MP3's ring registers and the ring's last entry, checked, and reserved before
++ * the first boot allocation can land in them.  When they cannot be kept,
++ * amdgpu sets MP3 up with buffers of its own after the first wake instead.
++ */
++
++#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
++
++#include <linux/export.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/memblock.h>
++#include <linux/ps5.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++#include <asm/cacheflush.h>
++#include <asm/e820/api.h>
++#include <asm/pci-direct.h>
++#include "rest.h"
++
++/* The SMN index pair of the root complex, for MP3's ring registers */
++#define SMN_INDEX		0x60
++#define SMN_DATA		0x64
++
++#define MP3_RING_CREATED	0x80020000	/* ring control: ring made, status 0 */
++#define MP3_INVOKE		3
++
++/* Ring entry fields, as in amdgpu's struct psp_gfx_rb_frame */
++#define MP3_FRAME_BYTES		64
++#define FRAME_CMD_BUF_ADDR	0x00
++#define FRAME_FENCE_ADDR	0x0c
++#define FRAME_FENCE_VALUE	0x14
++#define FRAME_VMID		0x20
++
++/* Command fields, as in amdgpu's struct psp_gfx_cmd_resp */
++#define CMD_ID			0x08
++#define CMD_INVOKE_SESSION_ID	0x1c
++#define CMD_INVOKE_TA_CMD_ID	0x20
++
++/*
++ * The session's buffers, 16 KB each and in a row: the command buffer, the
++ * ring, another buffer of the session, the display TA's shared buffer.
++ */
++#define MP3_BUF_BYTES		0x4000
++#define MP3_BUFS		4
++#define MP3_SHARED		(3 * MP3_BUF_BYTES)
++
++static struct ps5_mp3_session mp3_kept __ro_after_init;
++
++static u32 __init mp3_smn_read(u32 reg)
++{
++	write_pci_config(0, 0, 0, SMN_INDEX, reg);
++	return read_pci_config(0, 0, 0, SMN_DATA);
++}
++
++/* Copy @len bytes at @pa, in RAM Linux has not used yet. */
++static bool __init mp3_peek(u64 pa, void *buf, unsigned int len)
++{
++	void *p = early_memremap(pa, len);
++
++	if (!p)
++		return false;
++	clflush_cache_range(p, len);	/* MP3 wrote some of it */
++	memcpy(buf, p, len);
++	early_memunmap(p, len);
++	return true;
++}
++
++/* RAM that no boot reservation holds yet */
++static bool __init mp3_free_ram(u64 pa, u64 len)
++{
++	return e820__mapped_all(pa, pa + len, E820_TYPE_RAM) &&
++	       !memblock_is_region_reserved(pa, len);
++}
++
++/*
++ * With S3_RESUME_ENABLED=1 (core.c, early parameter): keep the session's pages
++ * from Linux when MP3 is idle on a ring in free RAM and the ring's last entry
++ * is the display TA's output enable, as left before Linux starts.
++ */
++void __init ps5r_mp3_reserve(void)
++{
++	u8 frame[MP3_FRAME_BYTES], cmd[CMD_INVOKE_TA_CMD_ID + 4], shared[0x14], fence[4];
++	u64 ring, bufs, cmd_pa, fence_pa;
++	const char *why;
++	u32 wptr;
++
++	ring = mp3_smn_read(PS5_MP3_RING_LO) | (u64)mp3_smn_read(PS5_MP3_RING_HI) << 32;
++	wptr = mp3_smn_read(PS5_MP3_RING_WPTR);
++	if (mp3_smn_read(PS5_MP3_RING_CTL) != MP3_RING_CREATED ||
++	    mp3_smn_read(PS5_MP3_RING_SIZE) != PS5_MP3_RING_BYTES ||
++	    mp3_smn_read(PS5_MP3_RING_RPTR) != wptr || !wptr ||
++	    wptr >= PS5_MP3_RING_BYTES / 4 || wptr % (MP3_FRAME_BYTES / 4) ||
++	    !IS_ALIGNED(ring, MP3_BUF_BYTES) || ring < MP3_BUF_BYTES) {
++		why = "no idle ring";
++		goto out;
++	}
++	bufs = ring - MP3_BUF_BYTES;
++	if (!mp3_free_ram(bufs, MP3_BUFS * MP3_BUF_BYTES)) {
++		why = "ring not in free RAM";
++		goto out;
++	}
++
++	/* the last entry: its command buffer, fence and fence value */
++	if (!mp3_peek(ring + wptr * 4 - MP3_FRAME_BYTES, frame, sizeof(frame))) {
++		why = "ring not mapped";
++		goto out;
++	}
++	cmd_pa = get_unaligned_le64(frame + FRAME_CMD_BUF_ADDR);
++	fence_pa = get_unaligned_le64(frame + FRAME_FENCE_ADDR);
++	if (cmd_pa != bufs || !fence_pa || !IS_ALIGNED(fence_pa, 4) ||
++	    get_unaligned_le32(frame + FRAME_FENCE_VALUE) != PS5_MP3_FENCE_VALUE) {
++		why = "unexpected last ring entry";
++		goto out;
++	}
++	if (!mp3_free_ram(fence_pa & PAGE_MASK, PAGE_SIZE)) {
++		why = "fence not in free RAM";
++		goto out;
++	}
++
++	/* the last command, the shared buffer and the fence: output enable, done */
++	if (!mp3_peek(cmd_pa, cmd, sizeof(cmd)) ||
++	    !mp3_peek(bufs + MP3_SHARED, shared, sizeof(shared)) ||
++	    !mp3_peek(fence_pa, fence, sizeof(fence))) {
++		why = "buffers not mapped";
++		goto out;
++	}
++	if (get_unaligned_le32(cmd + CMD_ID) != MP3_INVOKE ||
++	    get_unaligned_le32(cmd + CMD_INVOKE_TA_CMD_ID) != PS5_MP3_TA_ENABLE_OUT ||
++	    get_unaligned_le32(shared) != PS5_MP3_TA_ENABLE_OUT ||
++	    get_unaligned_le32(shared + 0x10) != 1 ||
++	    get_unaligned_le32(fence) != PS5_MP3_FENCE_VALUE) {
++		why = "last command is not the display output enable";
++		goto out;
++	}
++
++	if (memblock_reserve(bufs, MP3_BUFS * MP3_BUF_BYTES)) {
++		why = "not reserved";
++		goto out;
++	}
++	if (memblock_reserve(fence_pa & PAGE_MASK, PAGE_SIZE)) {
++		memblock_phys_free(bufs, MP3_BUFS * MP3_BUF_BYTES);
++		why = "not reserved";
++		goto out;
++	}
++	mp3_kept.ring = ring;
++	mp3_kept.cmd = cmd_pa;
++	mp3_kept.fence = fence_pa;
++	mp3_kept.shared = bufs + MP3_SHARED;
++	mp3_kept.session = get_unaligned_le32(cmd + CMD_INVOKE_SESSION_ID);
++	mp3_kept.vmid = frame[FRAME_VMID];
++	pr_info("MP3 ring %#llx and its session's buffers kept for rest mode\n", ring);
++	return;
++out:
++	pr_info("MP3 session from before Linux not kept (%s); amdgpu sets up its own after the first wake\n",
++		why);
++}
++
++/* amdgpu, after a wake: the session kept by ps5r_mp3_reserve(), if any */
++const struct ps5_mp3_session *ps5_mp3_kept_session(void)
++{
++	return mp3_kept.ring ? &mp3_kept : NULL;
++}
++EXPORT_SYMBOL(ps5_mp3_kept_session);
 diff --git a/drivers/ps5/sleep/offsets.c b/drivers/ps5/sleep/offsets.c
 new file mode 100644
-index 000000000000..df7de828dcb5
+index 000000000000..4903c45b7534
 --- /dev/null
 +++ b/drivers/ps5/sleep/offsets.c
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,163 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Offsets for each supported system software version.  Without an entry
@@ -19175,6 +20154,7 @@ index 000000000000..df7de828dcb5
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
++#include <linux/init.h>
 +#include <linux/ioport.h>
 +#include <linux/kernel.h>
 +#include <linux/mm.h>
@@ -19193,7 +20173,16 @@ index 000000000000..df7de828dcb5
 +#define HV_REGION_SIZE		0x2000000
 +#define HV_START_PS5_PRO	0x800000
 +
-+static const struct ps5r_offsets ps5r_offsets_table[] = {
++/* On a PS5 Pro the text physical address is held 0x50 bytes further on. */
++#define PS5_PRO_G_TEXT_PA_SHIFT	0x50
++
++static bool ps5r_is_pro(void)
++{
++	return cpuid_eax(1) == PS5_PRO_CPUID_1_EAX;
++}
++
++/* PS5 values; ps5r_offsets_find() moves g_text_pa for a PS5 Pro. */
++static const struct ps5r_offsets ps5r_offsets_table[] __initconst = {
 +	{
 +		.fw		= 0x1120,
 +		.hv_cave	= 0x6f00,
@@ -19202,7 +20191,7 @@ index 000000000000..df7de828dcb5
 +		.hv_pcpu	= 0x80a60,
 +		.hv_pcpu_vmcb	= 0xa8,
 +		.text_size	= 0xd30000,
-+		.g_text_pa	= 0x3ba1378,
++		.g_text_pa	= 0x3ba1328,
 +		.g_text_va	= 0x1abd4b0,
 +		.kr_cfi		= 0x4ebf90,
 +		.kr_cave	= 0xd2b000,
@@ -19246,7 +20235,7 @@ index 000000000000..df7de828dcb5
 +		.hv_pcpu	= 0x82a60,
 +		.hv_pcpu_vmcb	= 0xa8,
 +		.text_size	= 0xcb0000,
-+		.g_text_pa	= 0x3b91378,
++		.g_text_pa	= 0x3b91328,
 +		.g_text_va	= 0x1a4a4b8,
 +		.kr_cfi		= 0x44e5d0,
 +		.kr_cave	= 0xcac6f0,
@@ -19260,17 +20249,45 @@ index 000000000000..df7de828dcb5
 +		.kr_pop_rsi	= 0x632731,
 +		.kr_ap_start	= 0xc0a310,
 +	},
++	{
++		.fw		= 0x1360,
++		.hv_cave	= 0x6f00,
++		.hv_vmexit	= 0x47375,
++		.hv_heap	= 0x83028,
++		.hv_pcpu	= 0x82a60,
++		.hv_pcpu_vmcb	= 0xa8,
++		.text_size	= 0xcc0000,
++		.g_text_pa	= 0x3bb5328,
++		.g_text_va	= 0x1a5d4b8,
++		.kr_cfi		= 0x44f8c0,
++		.kr_cave	= 0xcb92c0,
++		.kr_cave_len	= 0x6910,
++		.kr_ctx_ptr	= 0x349f120,
++		.kr_gdtdesc	= 0x349f1a0,
++		.kr_root	= 0x3b47e60,
++		.kr_pop_rdx	= 0x2a0f7b,
++		.kr_loop	= 0x25bbda,
++		.kr_pop_rdi	= 0x28ce6d,
++		.kr_pop_rsi	= 0x34cb91,
++		.kr_ap_start	= 0xc16ee0,
++	},
 +};
 +
-+const struct ps5r_offsets *ps5r_off;
++const struct ps5r_offsets *ps5r_off __ro_after_init;
++static struct ps5r_offsets ps5r_model_off __ro_after_init;
 +
-+const struct ps5r_offsets *ps5r_offsets_find(u16 fw)
++const struct ps5r_offsets * __init ps5r_offsets_find(u16 fw)
 +{
 +	unsigned int i;
 +
-+	for (i = 0; i < ARRAY_SIZE(ps5r_offsets_table); i++)
-+		if (ps5r_offsets_table[i].fw == fw)
-+			return &ps5r_offsets_table[i];
++	for (i = 0; i < ARRAY_SIZE(ps5r_offsets_table); i++) {
++		if (ps5r_offsets_table[i].fw != fw)
++			continue;
++		ps5r_model_off = ps5r_offsets_table[i];
++		if (ps5r_is_pro())
++			ps5r_model_off.g_text_pa += PS5_PRO_G_TEXT_PA_SHIFT;
++		return &ps5r_model_off;
++	}
 +	return NULL;
 +}
 +
@@ -19279,7 +20296,7 @@ index 000000000000..df7de828dcb5
 +/* The hypervisor base for this console model, 0 or -ENODEV. */
 +int ps5r_hv_locate(void)
 +{
-+	bool pro = cpuid_eax(1) == PS5_PRO_CPUID_1_EAX;
++	bool pro = ps5r_is_pro();
 +	u64 region = pro ? HV_REGION_PS5_PRO : HV_REGION_PS5;
 +
 +	if (region_intersects(region, HV_REGION_SIZE, IORESOURCE_SYSTEM_RAM,
@@ -19350,10 +20367,10 @@ index 000000000000..0ebddf9bd901
 +#endif
 diff --git a/drivers/ps5/sleep/psp.c b/drivers/ps5/sleep/psp.c
 new file mode 100644
-index 000000000000..374901aa476d
+index 000000000000..b263383a2c2a
 --- /dev/null
 +++ b/drivers/ps5/sleep/psp.c
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,766 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Pre-rest sequence with the PSP, MP3 and SMU: connect, the PSP-side
@@ -19385,8 +20402,8 @@ index 000000000000..374901aa476d
 +#include <asm/debugreg.h>
 +#include <asm/msr.h>
 +#include <asm/nmi.h>
++#include <asm/special_insns.h>
 +#include <asm/svm.h>
-+#include <asm/tlbflush.h>
 +#include "rest.h"
 +
 +/* the PSP register page: BAR2 of the PSP function (20:00.2) + 0x10000 */
@@ -19538,11 +20555,11 @@ index 000000000000..374901aa476d
 +	seg(&s->cs, 0, SVM_SELECTOR_P_MASK | SVM_SELECTOR_S_MASK |
 +		       SVM_SELECTOR_CODE_MASK | SVM_SELECTOR_READ_MASK);
 +	seg(&s->ds, 0, SVM_SELECTOR_P_MASK | SVM_SELECTOR_S_MASK | SVM_SELECTOR_WRITE_MASK);
-+	s->es = s->ss = s->fs = s->gs = s->ds;
++	s->es = s->ds;
++	s->ss = s->ds;
++	/* no VMLOAD: the guest runs with the host's FS, GS, TR and LDTR */
 +	seg(&s->gdtr, 0, 0);
 +	seg(&s->idtr, 0, 0);
-+	seg(&s->ldtr, 0, SVM_SELECTOR_P_MASK | 2);	/* LDT */
-+	seg(&s->tr, 0, SVM_SELECTOR_P_MASK | 3);	/* busy 16-bit TSS */
 +	s->efer = EFER_SVME;
 +	s->cr0 = X86_CR0_ET;
 +	s->cr4 = __read_cr4() & X86_CR4_MCE;
@@ -19969,8 +20986,8 @@ index 000000000000..374901aa476d
 +		usleep_range(20, 50);
 +	if (!(v & BIT(31)))
 +		pr_err("MP3 S3 suspend timed out, cmd %08x\n", v);
-+	pr_debug("MP3 S3 suspend: %s, cmd %08x, status %#x\n",
-+		 v & BIT(31) ? "done" : "timed out", v, v & 0xffff);
++	else
++		pr_debug("MP3 S3 suspend done, cmd %08x\n", v);
 +}
 +
 +/* ---- the sequence ----------------------------------------------------- */
@@ -19985,7 +21002,7 @@ index 000000000000..374901aa476d
 +
 +	mutex_lock(&psp_lock);
 +	ret = -EIO;
-+	if (vm.broken || !buf)
++	if (vm.broken)
 +		goto out;
 +	if (!nmi_claimed) {
 +		ret = register_nmi_handler(NMI_SERR, nmi_claim, 0, KBUILD_MODNAME);
@@ -20104,14 +21121,13 @@ index 000000000000..374901aa476d
 +	buf_pa = page_to_phys(buf_page);
 +	mutex_lock(&psp_lock);
 +	rd(C2P(25));	/* one guest run: SVM and the register page work */
-+	ret = vm.broken ? -EIO : 0;
 +	mutex_unlock(&psp_lock);
-+	if (ret) {
-+		__free_pages(buf_page, BUF_ORDER);
-+		vm_free();
++	if (vm.broken) {
++		ps5r_psp_exit();
++		return -EIO;
 +	}
 +	pr_debug("PSP buffer %#llx, guest ASID %u\n", buf_pa, vm.asid);
-+	return ret;
++	return 0;
 +}
 +
 +/* Init error path only: no connect yet, so the buffer can be freed. */
@@ -20455,10 +21471,10 @@ index 000000000000..d9fba2dfb2c3
 +}
 diff --git a/drivers/ps5/sleep/rest.h b/drivers/ps5/sleep/rest.h
 new file mode 100644
-index 000000000000..8afdd475446e
+index 000000000000..fc4786bcab64
 --- /dev/null
 +++ b/drivers/ps5/sleep/rest.h
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,50 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef PS5_REST_H
 +#define PS5_REST_H
@@ -20500,17 +21516,21 @@ index 000000000000..8afdd475446e
 +void ps5r_psp_exit(void);
 +int ps5r_psp_presleep(const struct ps5r_image *st);
 +
++/* mp3.c */
++void ps5r_mp3_reserve(void);
++
 +/* wake.c */
++void ps5r_carrier_reserve(void);
 +int ps5r_wake_arm(unsigned long text_pa, unsigned long text_va);
 +void ps5r_wake_disarm(void);
 +
 +#endif
 diff --git a/drivers/ps5/sleep/wake.c b/drivers/ps5/sleep/wake.c
 new file mode 100644
-index 000000000000..f4b5105aa73f
+index 000000000000..c9ba7a7ea96d
 --- /dev/null
 +++ b/drivers/ps5/sleep/wake.c
-@@ -0,0 +1,707 @@
+@@ -0,0 +1,694 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Wake path.  Linux runs without the hypervisor after boot, so a rest-mode
@@ -20540,21 +21560,21 @@ index 000000000000..f4b5105aa73f
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
++#include <linux/gfp.h>
 +#include <linux/io.h>
++#include <linux/memblock.h>
++#include <linux/mm.h>
 +#include <linux/stringify.h>
 +#include <linux/unaligned.h>
-+#include <linux/gfp.h>
-+#include <linux/mm.h>
 +#include <asm/desc.h>
-+#include <asm/pgtable.h>
-+#include <asm/tlbflush.h>
++#include <asm/processor.h>
 +#include <asm/smp.h>
 +#include "rest.h"
 +
 +/* hypervisor code gap that gets the escape stub, and its VM exit handler */
 +#define HV_CAVE_PA	(ps5r_hv_base + ps5r_off->hv_cave)
 +#define HV_VMEXIT_PA	(ps5r_hv_base + ps5r_off->hv_vmexit)
-+#define IOMMU_CTRL	0xfdd80018UL
++#define IOMMU_CTRL	0xfdd80018
 +/*
 + * the AP that clears nested paging and patches the hypervisor; APIC IDs 1
 + * up to it, except the boot CPU, are started on the wait stub
@@ -20568,7 +21588,7 @@ index 000000000000..f4b5105aa73f
 + * word: 0x1400 NP cleared, 0x1401 hypervisor patched, 0xf000 | i VMCB i not
 + * as expected.
 + */
-+#define CARRIER_PA	0x3ffff000	/* root-0 executable; taken from Linux at arm time */
++#define CARRIER_PA	0x3ffff000	/* root-0 executable, see ps5r_carrier_reserve() */
 +#define CARRIER_PARK	0x800		/* where the payload parks on a mismatch */
 +#define CARRIER_HVWRITE	0xc80		/* AP hypervisor-write stub */
 +#define CARRIER_ESC	0xd00		/* escape stub copied to HV_CAVE_PA */
@@ -20582,14 +21602,14 @@ index 000000000000..f4b5105aa73f
 +extern void wakeup_long64(void);
 +extern long saved_magic;
 +
-+/* image text PA and VA, from ps5r_wake_arm() */
++/* image text PA and VA, from ps5r_wake_arm(); image.c checked the window */
 +static ulong kr_text_pa;
 +static ulong kr_text_va;
 +
 +/* Stub, copied into page 0 of the blob and run there at its physical address. */
 +extern const u8 ps5w_blob_start[], ps5w_blob_end[], ps5w_entry[];
 +extern const u8 ps5w_resume_shim[], ps5w_fault[];
-+extern const u8 ps5w_p_target[], ps5w_p_stack[], ps5w_p_iommu[], ps5w_p_bspid[];
++extern const u8 ps5w_p_target[], ps5w_p_stack[], ps5w_p_bspid[];
 +extern const u8 ps5w_p_savedmagic[], ps5w_p_wake[], ps5w_idt[], ps5w_p_idtdesc[];
 +extern const u8 ps5w_p_gdtdesc[];
 +
@@ -20633,7 +21653,7 @@ index 000000000000..f4b5105aa73f
 +"	.pushsection .rodata.ps5w, \"a\"\n"
 +"	.balign 16\n"
 +"	.globl ps5w_blob_start, ps5w_entry, ps5w_resume_shim, ps5w_fault\n"
-+"	.globl ps5w_p_target, ps5w_p_stack, ps5w_p_iommu, ps5w_p_bspid\n"
++"	.globl ps5w_p_target, ps5w_p_stack, ps5w_p_bspid\n"
 +"	.globl ps5w_p_savedmagic, ps5w_p_wake, ps5w_idt, ps5w_p_idtdesc\n"
 +"	.globl ps5w_p_gdtdesc, ps5w_blob_end\n"
 +"ps5w_blob_start:\n"
@@ -20649,11 +21669,9 @@ index 000000000000..f4b5105aa73f
 +"	jne	3f\n"
 +/* boot CPU */
 +"	PS5W_LEAVE_SVM\n"
-+"	mov	ps5w_p_iommu(%rip), %rax\n"
-+"	test	%rax, %rax\n"
-+"	jz	2f\n"
++"	movabs	$" __stringify(IOMMU_CTRL) ", %rax\n"
 +"	andq	$-2, (%rax)\n"
-+"2:	lgdt	ps5w_p_gdtdesc(%rip)\n"
++"	lgdt	ps5w_p_gdtdesc(%rip)\n"
 +"	mov	$0x18, %eax\n"
 +"	mov	%eax, %ds\n"
 +"	mov	%eax, %es\n"
@@ -20702,7 +21720,6 @@ index 000000000000..f4b5105aa73f
 +"	.balign 16\n"
 +"ps5w_p_target:	.quad 0\n"
 +"ps5w_p_stack:	.quad 0\n"
-+"ps5w_p_iommu:	.quad 0\n"
 +"ps5w_p_bspid:	.long 0\n"
 +"	.balign 8\n"
 +"ps5w_p_savedmagic:	.quad 0\n"
@@ -20886,7 +21903,6 @@ index 000000000000..f4b5105aa73f
 +	*(u64 *)FIELD(ps5w_p_target) =
 +		blob_pa + (ps5w_resume_shim - ps5w_blob_start);
 +	*(u64 *)FIELD(ps5w_p_stack) = stack_top;
-+	*(u64 *)FIELD(ps5w_p_iommu) = IOMMU_CTRL;
 +	*(u32 *)FIELD(ps5w_p_bspid) = cpu_physical_id(0);
 +	/*
 +	 * The resume GDT is CPU 0's real kernel GDT: restore_processor_state
@@ -20922,18 +21938,6 @@ index 000000000000..f4b5105aa73f
 +
 +#define KR_PAGE(n)	(blob + (n) * PAGE_SIZE)
 +#define KR_PA(n)	(blob_pa + (n) * PAGE_SIZE)
-+
-+static void kr_log(void)
-+{
-+	const struct ps5r_offsets *o = ps5r_off;
-+
-+	pr_debug("image text pa %#lx va %#lx (%x.%02x); context %#llx, root %#llx, GDT %#llx/%#x\n",
-+		 kr_text_pa, kr_text_va, o->fw >> 8, o->fw & 0xff,
-+		 get_unaligned_le64(kr_map + o->kr_ctx_ptr),
-+		 get_unaligned_le64(kr_map + o->kr_root),
-+		 get_unaligned_le64(kr_map + o->kr_gdtdesc + 2),
-+		 get_unaligned_le16(kr_map + o->kr_gdtdesc));
-+}
 +
 +/*
 + * AP start (rdi = APIC id, rsi = guest entry, rdx = the blob's image-window
@@ -21058,20 +22062,46 @@ index 000000000000..f4b5105aa73f
 +
 +#define CARRIER_PFN	(CARRIER_PA >> PAGE_SHIFT)
 +static bool carrier_taken;
++static bool carrier_reserved __ro_after_init;
++
++/*
++ * With S3_RESUME_ENABLED=1 (core.c, early parameter): keep the carrier from
++ * Linux for good.  Reserved before the first boot allocation, it never
++ * reaches the page allocator, so arming never has to move anything out of
++ * it.  If early boot already holds the page, arming tries the page
++ * allocator instead.
++ */
++void __init ps5r_carrier_reserve(void)
++{
++	if (memblock_is_region_reserved(CARRIER_PA, PAGE_SIZE)) {
++		pr_warn("carrier %#x is already in use at boot, not reserved\n",
++			CARRIER_PA);
++		return;
++	}
++	if (memblock_reserve(CARRIER_PA, PAGE_SIZE)) {
++		pr_warn("carrier %#x could not be reserved\n", CARRIER_PA);
++		return;
++	}
++	carrier_reserved = true;
++}
 +
 +/*
 + * The carrier is the page the APs are started at on the wake: the
-+ * firmware's identity mapping makes it executable at root 0.  Without a
-+ * memmap= for it, it is Linux RAM.  Take it from the page allocator for as
-+ * long as the wake path is armed: alloc_contig_range() moves anything
-+ * movable out of it first.  A page Linux cannot move (slab, page tables)
-+ * fails the arm instead, so nothing here writes over memory someone else
-+ * owns.
++ * firmware's identity mapping makes it executable at root 0.  Normally it
++ * was reserved at boot (ps5r_carrier_reserve()) or memmap= covers it.
++ * Otherwise it is Linux RAM: take it from the page allocator for as long as
++ * the wake path is armed.  alloc_contig_range() moves anything movable out
++ * of it first.  A page Linux cannot move (slab, page tables) fails the arm
++ * instead, so nothing here writes over memory someone else owns.
 + */
 +static int ps5w_carrier_take(void)
 +{
 +	int ret;
 +
++	if (carrier_reserved) {
++		pr_debug("carrier %#x reserved at boot\n", CARRIER_PA);
++		return 0;
++	}
 +	if (region_intersects(CARRIER_PA, PAGE_SIZE, IORESOURCE_SYSTEM_RAM,
 +			      IORES_DESC_NONE) == REGION_DISJOINT) {
 +		pr_debug("carrier %#x is not System RAM (memmap=), using it as is\n",
@@ -21128,31 +22158,18 @@ index 000000000000..f4b5105aa73f
 +	const struct ps5r_offsets *o = ps5r_off;
 +	int ret;
 +
-+	if (!kr_text_pa || !kr_text_va || (kr_text_pa & 0xffff) ||
-+	    (kr_text_va >> 32) != 0xffffffff) {
-+		pr_err("bad image text pa %#lx va %#lx\n",
-+		       kr_text_pa, kr_text_va);
-+		return -EINVAL;
-+	}
-+	if ((kr_text_pa - (kr_text_va & 0x3fffffff)) & 0x3fffffff) {
-+		pr_err("image window is not 1 GiB aligned\n");
-+		return -EINVAL;
-+	}
 +	kr_map = memremap(kr_text_pa, KR_MAP_LEN, MEMREMAP_WB);
 +	if (!kr_map)
 +		return -ENOMEM;
-+	kr_log();
 +	ret = kr_stage_carrier();
 +	if (ret)
-+		goto err;
++		return ret;
 +	kr_build();
 +
 +	/* undo the Linux loader's text changes, then the boot CPU's stub in the cave */
 +	kr_saved_cave = kmemdup(kr_map + o->kr_cave, o->kr_cave_len, GFP_KERNEL);
-+	if (!kr_saved_cave) {
-+		ret = -ENOMEM;
-+		goto err;
-+	}
++	if (!kr_saved_cave)
++		return -ENOMEM;
 +	kr_saved_cfi = kr_map[o->kr_cfi];
 +	kr_text_set = true;
 +	kr_map[o->kr_cfi] = 0x55;
@@ -21170,11 +22187,9 @@ index 000000000000..f4b5105aa73f
 +	put_unaligned_le64(KR_PA(4), kr_map + o->kr_root);
 +	put_unaligned_le16(0x67, kr_map + o->kr_gdtdesc);
 +	put_unaligned_le64(KR_PA(6) + 0x200, kr_map + o->kr_gdtdesc + 2);
-+	pr_debug("image resume pointers now point at the blob\n");
++	pr_debug("image resume pointers (context %#llx, root %#llx, GDT %#llx/%#x) now point at the blob\n",
++		 kr_saved_ctx, kr_saved_root, kr_saved_gdtbase, kr_saved_gdtlim);
 +	return 0;
-+err:
-+	kr_restore();
-+	return ret;
 +}
 +
 +int ps5r_wake_arm(unsigned long text_pa, unsigned long text_va)
@@ -21195,35 +22210,27 @@ index 000000000000..f4b5105aa73f
 +		 *(u64 *)FIELD(ps5w_p_target), *(u32 *)FIELD(ps5w_p_bspid));
 +
 +	ret = ps5w_carrier_take();
++	if (!ret)
++		ret = kr_setup();
 +	if (ret)
-+		goto err;
-+	ret = kr_setup();
-+	if (ret)
-+		goto err;
-+	return 0;
-+err:
-+	ps5w_carrier_release();
-+	__free_pages(blob_pages, BLOB_ORDER);
-+	blob_pages = NULL;
-+	blob = NULL;
++		ps5r_wake_disarm();	/* undoes a partial setup */
 +	return ret;
 +}
 +
 +void ps5r_wake_disarm(void)
 +{
 +	kr_restore();
-+	if (blob_pages)
-+		__free_pages(blob_pages, BLOB_ORDER);
++	__free_pages(blob_pages, BLOB_ORDER);
 +	ps5w_carrier_release();
 +	blob_pages = NULL;
 +	blob = NULL;
 +}
 diff --git a/drivers/ps5/spcie.c b/drivers/ps5/spcie.c
 new file mode 100644
-index 000000000000..04c05f023eab
+index 000000000000..aaa430c84e7d
 --- /dev/null
 +++ b/drivers/ps5/spcie.c
-@@ -0,0 +1,1410 @@
+@@ -0,0 +1,1471 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -21265,6 +22272,8 @@ index 000000000000..04c05f023eab
 +#define ICC_MSG_TYPE_NOTIF	0x8000
 +
 +#define ICC_TIMEOUT_MSECS	12000
++/* A doorbell status still set after this long lost its interrupt. */
++#define ICC_LOST_IRQ_MSECS	100
 +
 +/* A power button press this soon after a resume is the one that woke us. */
 +#define ICC_WAKE_GRACE_MSECS	2000
@@ -21396,6 +22405,49 @@ index 000000000000..04c05f023eab
 +	return left;
 +}
 +
++/*
++ * The doorbell interrupt is an edge: if one is lost, its status stays set
++ * and no other comes.  Handle a status still set as the interrupt would.
++ */
++static void icc_handle_lost_irq(void)
++{
++	int irq = pci_irq_vector(icc_dev->pdev, SPCIE_SUBFUNC_ICC);
++	unsigned long flags;
++	u32 status;
++
++	if (!readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS))
++		return;
++
++	disable_irq(irq);
++	status = readl(icc_dev->icc_doorbell_base + ICC_REG_INTR_STATUS);
++	if (status) {
++		dev_warn_ratelimited(&icc_dev->pdev->dev,
++				     "lost interrupt, status %#x\n", status);
++		local_irq_save(flags);
++		icc_interrupt(irq, icc_dev);
++		local_irq_restore(flags);
++	}
++	enable_irq(irq);
++}
++
++/* Wait for the reply interrupt, left in jiffies. */
++static unsigned long icc_wait_reply(unsigned long left)
++{
++	unsigned long slice, ret;
++
++	while (left) {
++		slice = min(left, msecs_to_jiffies(ICC_LOST_IRQ_MSECS));
++		ret = wait_event_timeout(icc_dev->wq, icc_dev->reply_ready, slice);
++		if (ret)
++			return left - slice + ret;
++		left -= slice;
++		icc_handle_lost_irq();
++		if (READ_ONCE(icc_dev->reply_ready))
++			return max(left, 1UL);
++	}
++	return 0;
++}
++
 +static int icc_xfer(u8 *query, u8 *reply, bool poll)
 +{
 +	struct icc_msg *msg = (struct icc_msg *)query;
@@ -21412,7 +22464,7 @@ index 000000000000..04c05f023eab
 +		if (poll)
 +			left = icc_poll_reply(left);
 +		else
-+			left = wait_event_timeout(icc_dev->wq, icc_dev->reply_ready, left);
++			left = icc_wait_reply(left);
 +		if (!left) {
 +			dev_err(&icc_dev->pdev->dev, "timeout\n");
 +			icc_dev->late = true;
@@ -21593,6 +22645,19 @@ index 000000000000..04c05f023eab
 +}
 +EXPORT_SYMBOL(icc_power_suspend);
 +
++static bool icc_bt_wake;
++
++/*
++ * Set by the Bluetooth driver once its controller is set up to wake the
++ * console.  The rest request then asks the EMC to keep the Wi-Fi/Bluetooth
++ * module powered and to wake the console on its wake line.
++ */
++void icc_power_set_bt_wake(bool on)
++{
++	WRITE_ONCE(icc_bt_wake, on);
++}
++EXPORT_SYMBOL(icc_power_set_bt_wake);
++
 +/*
 + * Rest mode entry, with IRQs off on the last CPU: the rest request with the
 + * ICC interrupts masked, then only the southbridge's ack (INTR_STATUS bit 1
@@ -21615,6 +22680,7 @@ index 000000000000..04c05f023eab
 +	msg->data[0] = 1;	/* with the EAP */
 +	msg->data[1] = 0;	/* 1: EAP on, wakes the console at once */
 +	msg->data[2] = 1;
++	msg->data[4] = READ_ONCE(icc_bt_wake) ? 2 : 0;	/* Bluetooth wake */
 +	msg->data[5] = 0x32;	/* u16: keep flag (bit 1) | 0x30 */
 +
 +	mask = readl(bell + ICC_REG_INTR_MASK);
@@ -21856,6 +22922,10 @@ index 000000000000..04c05f023eab
 +	struct icc_msg *msg;
 +	struct icc_notification entry;
 +
++	/* HDMI and USB-C handlers would touch suspended devices. */
++	if (READ_ONCE(icc_dev->sleeping))
++		return;
++
 +	while (kfifo_out_spinlocked(&icc_notification_fifo, &entry, 1, &icc_notification_lock)) {
 +		msg = (struct icc_msg *)entry.notification;
 +		if (entry.service_id == ICC_SERVICE_ID_HDMI) {
@@ -21903,9 +22973,7 @@ index 000000000000..04c05f023eab
 +	spin_unlock_irqrestore(&icc_notification_lock, flags);
 +
 +	if (queued) {
-+		/* HDMI and USB-C handlers would touch suspended devices. */
-+		if (!sleeping)
-+			schedule_work(&icc_notification_work);
++		schedule_work(&icc_notification_work);
 +	} else {
 +		pr_warn_ratelimited("icc notification buffer full\n");
 +	}
@@ -23908,8 +24976,29 @@ index 000000000000..e3fd6f3e59b6
 +	pop %_ASM_BP
 +	RET
 +SYM_FUNC_END(svm_run_guest)
+diff --git a/drivers/usb/core/driver.c b/drivers/usb/core/driver.c
+index bf660b15a0f6..644d2fadd457 100644
+--- a/drivers/usb/core/driver.c
++++ b/drivers/usb/core/driver.c
+@@ -1633,11 +1633,15 @@ int usb_suspend(struct device *dev, pm_message_t msg)
+ 	 */
+ 	choose_wakeup(udev, msg);
+ 	r = usb_suspend_both(udev, msg);
+-	if (r)
++	if (r) {
++		udev->port_off_in_sleep = 0;
+ 		return r;
++	}
+ 
+ 	if (udev->quirks & USB_QUIRK_DISCONNECT_SUSPEND)
+ 		usb_port_disable(udev);
++	else if (udev->port_off_in_sleep)
++		usb_port_power_off(udev);
+ 
+ 	return 0;
+ }
 diff --git a/drivers/usb/core/hub.c b/drivers/usb/core/hub.c
-index b446905b48be..e5bebad975bf 100644
+index b446905b48be..3d223d54b351 100644
 --- a/drivers/usb/core/hub.c
 +++ b/drivers/usb/core/hub.c
 @@ -3729,6 +3729,35 @@ static int finish_port_resume(struct usb_device *udev)
@@ -23948,7 +25037,7 @@ index b446905b48be..e5bebad975bf 100644
  /*
   * There are some SS USB devices which take longer time for link training.
   * XHCI specs 4.19.4 says that when Link training is successful, port
-@@ -3757,17 +3786,32 @@ static int wait_for_connected(struct usb_device *udev,
+@@ -3757,23 +3786,54 @@ static int wait_for_connected(struct usb_device *udev,
  		struct usb_hub *hub, int port1,
  		u16 *portchange, u16 *portstatus)
  {
@@ -23983,6 +25072,57 @@ index b446905b48be..e5bebad975bf 100644
  		status = usb_hub_port_status(hub, port1, portstatus, portchange);
  	}
  	dev_dbg(&udev->dev, "Waited %dms for CONNECT\n", delay_ms);
+ 	return status;
+ }
+ 
++/*
++ * usb_port_power_off - power off a usb device's upstream port
++ * @udev: device suspended for system sleep
++ * Context: @udev locked, must be able to sleep.
++ *
++ * The port stays marked as powered: the hub powers it on again when it is
++ * reset-resumed, else usb_port_resume() does.
++ */
++int usb_port_power_off(struct usb_device *udev)
++{
++	struct usb_hub *hub = usb_hub_to_struct_hub(udev->parent);
++
++	return usb_clear_port_feature(hub->hdev, udev->portnum,
++				      USB_PORT_FEAT_POWER);
++}
++
+ /*
+  * usb_port_resume - re-activate a suspended usb device's upstream port
+  * @udev: device to re-activate, not a root hub
+@@ -3827,6 +3887,16 @@ int usb_port_resume(struct usb_device *udev, pm_message_t msg)
+ 
+ 	usb_lock_port(port_dev);
+ 
++	/* Powered off by usb_port_power_off(): power the port on again */
++	if (udev->port_off_in_sleep) {
++		udev->port_off_in_sleep = 0;
++		status = usb_hub_port_status(hub, port1, &portstatus, &portchange);
++		if (status == 0 && !usb_port_is_power_on(hub, portstatus)) {
++			set_port_feature(hub->hdev, port1, USB_PORT_FEAT_POWER);
++			msleep(hub_power_on_good_delay(hub));
++		}
++	}
++
+ 	/* Skip the initial Clear-Suspend step for a remote wakeup */
+ 	status = usb_hub_port_status(hub, port1, &portstatus, &portchange);
+ 	if (status == 0 && !port_is_suspended(hub, portstatus)) {
+diff --git a/drivers/usb/core/usb.h b/drivers/usb/core/usb.h
+index a9b37aeb515b..757de37effdc 100644
+--- a/drivers/usb/core/usb.h
++++ b/drivers/usb/core/usb.h
+@@ -98,6 +98,7 @@ extern int usb_resume_complete(struct device *dev);
+ 
+ extern int usb_port_suspend(struct usb_device *dev, pm_message_t msg);
+ extern int usb_port_resume(struct usb_device *dev, pm_message_t msg);
++extern int usb_port_power_off(struct usb_device *udev);
+ 
+ extern void usb_autosuspend_device(struct usb_device *udev);
+ extern int usb_autoresume_device(struct usb_device *udev);
 diff --git a/drivers/usb/host/Makefile b/drivers/usb/host/Makefile
 index 174580c1281a..87d0ec62b3d1 100644
 --- a/drivers/usb/host/Makefile
@@ -24849,10 +25989,10 @@ index 63774ae2bf71..3806c533892c 100644
  #define PCI_VENDOR_ID_WINBOND2		0x1050
 diff --git a/include/linux/ps5.h b/include/linux/ps5.h
 new file mode 100755
-index 000000000000..7cbe93aa6f91
+index 000000000000..7fe6692f2ec2
 --- /dev/null
 +++ b/include/linux/ps5.h
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,328 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _LINUX_PS5_H
@@ -25100,6 +26240,7 @@ index 000000000000..7cbe93aa6f91
 +
 +__noreturn void icc_power_suspend(int keep);
 +int icc_power_rest(void);
++void icc_power_set_bt_wake(bool on);
 +u64 spcie_s3_pwr_off_addr(void);
 +void __noreturn icc_power_shutdown(void);
 +void __noreturn icc_power_reboot(void);
@@ -25139,6 +26280,31 @@ index 000000000000..7cbe93aa6f91
 +bool ps5_mp1_boost_enabled(void);
 +unsigned int ps5_mp1_gfxclk_seq(void);
 +
++/* MP3's command ring (SMN registers) and display TA commands */
++#define PS5_MP3_RING_CTL	0x5210a00
++#define PS5_MP3_RING_WPTR	0x5210a0c	/* in dwords */
++#define PS5_MP3_RING_RPTR	0x5210a10
++#define PS5_MP3_RING_LO		0x5210a14
++#define PS5_MP3_RING_HI		0x5210a18
++#define PS5_MP3_RING_SIZE	0x5210a1c
++#define PS5_MP3_RING_BYTES	0x1000
++#define PS5_MP3_FENCE_VALUE	2	/* as the loader writes it */
++#define PS5_MP3_TA_CAPS		20
++#define PS5_MP3_TA_HDCP_PACKET	21
++#define PS5_MP3_TA_ENABLE_OUT	22
++
++/* MP3's display TA session from before Linux, kept for rest mode (addresses) */
++struct ps5_mp3_session {
++	u64 ring;	/* command ring, 4 KB */
++	u64 cmd;	/* command buffer */
++	u64 fence;
++	u64 shared;	/* the display TA's shared buffer, 16 KB */
++	u32 session;	/* the display TA's session */
++	u8 vmid;	/* for the ring entries */
++};
++
++const struct ps5_mp3_session *ps5_mp3_kept_session(void);
++
 +/* PS5 Pro GPU (Viola); Sony's kernel matches both IDs. */
 +static inline bool ps5_is_viola(u16 device)
 +{
@@ -25175,6 +26341,27 @@ index b02876f1ae38..42b01ec26225 100644
  
  static inline void suspend_set_ops(const struct platform_suspend_ops *ops) {}
  static inline int pm_suspend(suspend_state_t state) { return -ENOSYS; }
+diff --git a/include/linux/usb.h b/include/linux/usb.h
+index 49ab8dbb885f..b0011d326d3c 100644
+--- a/include/linux/usb.h
++++ b/include/linux/usb.h
+@@ -638,6 +638,8 @@ struct usb3_lpm_parameters {
+  * @do_remote_wakeup:  remote wakeup should be enabled
+  * @reset_resume: needs reset instead of resume
+  * @port_is_suspended: the upstream port is suspended (L2 or U3)
++ * @port_off_in_sleep: power the upstream port off once suspended for system
++ *	sleep, on again on resume; set from a driver's system suspend callback
+  * @offload_pm_locked: prevents offload_usage changes during PM transitions.
+  * @offload_usage: number of offload activities happening on this usb device.
+  * @offload_lock: protects offload_usage and offload_pm_locked
+@@ -729,6 +731,7 @@ struct usb_device {
+ 	unsigned do_remote_wakeup:1;
+ 	unsigned reset_resume:1;
+ 	unsigned port_is_suspended:1;
++	unsigned port_off_in_sleep:1;
+ 	unsigned offload_pm_locked:1;
+ 	int offload_usage;
+ 	spinlock_t offload_lock;
 diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
 index 1641d879dbda..506559dd87f9 100644
 --- a/include/net/bluetooth/hci.h
@@ -25195,10 +26382,10 @@ index 1641d879dbda..506559dd87f9 100644
  	 * When this quirk is set, the HCI_OP_LE_EXT_CREATE_CONN command is
  	 * disabled. This is required for the Actions Semiconductor ATS2851
 diff --git a/kernel/cpu.c b/kernel/cpu.c
-index b3c8553d7bd6..4620c67eba13 100644
+index b3c8553d7bd6..397488fcd041 100644
 --- a/kernel/cpu.c
 +++ b/kernel/cpu.c
-@@ -1981,6 +1981,20 @@ void thaw_secondary_cpus(void)
+@@ -1981,6 +1981,21 @@ void thaw_secondary_cpus(void)
  	cpu_maps_update_done();
  }
  
@@ -25206,9 +26393,10 @@ index b3c8553d7bd6..4620c67eba13 100644
 + * thaw_secondary_cpus_add - also start these CPUs in thaw_secondary_cpus()
 + * @mask: CPUs that a platform took offline itself before the suspend
 + *
-+ * They then come back with the CPUs that freeze_secondary_cpus() took down,
-+ * before the devices resume.  Call it after freeze_secondary_cpus(), from a
-+ * syscore suspend callback.
++ * Call it on the suspend path, between freeze_secondary_cpus() and the
++ * thaw_secondary_cpus() that is to start them; CPUs that are online are
++ * left out.  From a syscore suspend callback they come back with the CPUs
++ * that freeze_secondary_cpus() took down, before the devices resume.
 + */
 +void thaw_secondary_cpus_add(const struct cpumask *mask)
 +{
@@ -25220,10 +26408,10 @@ index b3c8553d7bd6..4620c67eba13 100644
  {
  	if (!alloc_cpumask_var(&frozen_cpus, GFP_KERNEL|__GFP_ZERO))
 diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
-index 57c44268698f..ba64ded848bc 100644
+index 57c44268698f..71dea14f0a5f 100644
 --- a/kernel/power/suspend.c
 +++ b/kernel/power/suspend.c
-@@ -74,6 +74,20 @@ bool pm_suspend_default_s2idle(void)
+@@ -74,6 +74,21 @@ bool pm_suspend_default_s2idle(void)
  }
  EXPORT_SYMBOL_GPL(pm_suspend_default_s2idle);
  
@@ -25240,11 +26428,12 @@ index 57c44268698f..ba64ded848bc 100644
 +{
 +	return READ_ONCE(suspend_entering);
 +}
++EXPORT_SYMBOL_GPL(pm_suspend_entering_state);
 +
  void s2idle_set_ops(const struct platform_s2idle_ops *ops)
  {
  	unsigned int sleep_flags;
-@@ -591,6 +605,7 @@ static int enter_state(suspend_state_t state)
+@@ -591,6 +606,7 @@ static int enter_state(suspend_state_t state)
  	if (!mutex_trylock(&system_transition_mutex))
  		return -EBUSY;
  
@@ -25252,7 +26441,7 @@ index 57c44268698f..ba64ded848bc 100644
  	if (state == PM_SUSPEND_TO_IDLE)
  		s2idle_begin();
  
-@@ -622,6 +637,7 @@ static int enter_state(suspend_state_t state)
+@@ -622,6 +638,7 @@ static int enter_state(suspend_state_t state)
  	pm_pr_dbg("Finishing wakeup.\n");
  	suspend_finish();
   Unlock:

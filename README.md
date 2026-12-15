@@ -182,11 +182,11 @@ up to 5 devices, comma separated, `VID:PIDMIN-PIDMAX` for a range of products.
 
 ### Suspend and rest mode
 
-rest mode (S3, `mem_sleep` deep) wakes back into the same linux session, it is offered with `S3_RESUME_ENABLED=1` on the kernel command line and a supported system software version (11.20, 12.00, 13.20). otherwise suspend to idle is the only system sleep. with amdgpu loaded the gpu and the hdmi picture come back after rest mode.
+rest mode (S3, `mem_sleep` deep) wakes back into the same linux session, it is offered with `S3_RESUME_ENABLED=1` on the kernel command line and a supported system software version (11.20, 12.00, 13.20, 13.60). otherwise suspend to idle is the only system sleep. with amdgpu loaded the gpu and the hdmi picture come back after rest mode.
 
 **warning:** rest mode is experimental, so expect it to not work properly. use it at your own risk. rest mode is only tested on a base 12.00 and pro 11.20 and 13.20.
 
-to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl suspend` (or the desktop's sleep) then goes to rest mode. for now only the power button wakes the console. in testing, rest mode power draw for a pro was ~4W.
+to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl suspend` (or the desktop's sleep) then goes to rest mode. the power button wakes the console. the PS button of a controller paired with linux wakes it too, if bluetooth was on when it went to rest mode and the controller may wake it (bluez `WakeAllowed`, on by default for controllers). on a base PS5 the controller connects after the next press of the PS button. in testing, rest mode power draw for a pro was ~4W.
 
 | option | default | |
 |---|---|---|
@@ -194,6 +194,7 @@ to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl
 | `ps5_acpi` | `1` | `0` acpi interpreter off, no rest mode |
 | `ps5_sleep.rest_enable` | `1` | `0` dont prepare rest mode, a deep suspend is refused. **live** |
 | `ps5_sleep.rest_standby_ms` | `10000` | standby time before the rest, in ms. **live** |
-| `ps5_led.suspend_preset` | `orange_breathe` | light bar preset while suspending, empty leaves it as it is. **live** |
+| `ps5_led.suspend_preset` | `orange_rest` | light bar preset while suspending, empty leaves it as it is. `orange_rest` fades to orange and holds it, so the light bar stays lit in rest mode. **live** |
+| `ps5_buzzer.resume_beep` | `1` | beep after a wake from rest mode, `0` no beep. **live** |
 
-on a base PS5 the IW620 wifi needs `ps5-iw620-rest-resume.patch` from [ps5-linux-mwifiex](https://github.com/ps5-linux/ps5-linux-mwifiex) to come back after rest mode (`moal.ps5_rest_fw_delay_ms`, default `10000`). its bluetooth stays off until the next boot.
+on a base PS5 the IW620 wifi needs `ps5-iw620-rest-resume.patch` from [ps5-linux-mwifiex](https://github.com/ps5-linux/ps5-linux-mwifiex) to come back after rest mode (`moal.ps5_rest_fw_delay_ms`, default `10000`). if bluetooth was off when it went to rest mode, its bluetooth stays off until the next boot.
