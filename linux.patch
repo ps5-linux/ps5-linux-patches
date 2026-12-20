@@ -19422,10 +19422,10 @@ index 000000000000..3960a6cc4de5
 +ps5_sleep-y := core.o rest.o image.o offsets.o emc.o psp.o wake.o mp3.o
 diff --git a/drivers/ps5/sleep/core.c b/drivers/ps5/sleep/core.c
 new file mode 100644
-index 000000000000..3b113a7ee814
+index 000000000000..0caee8244e2d
 --- /dev/null
 +++ b/drivers/ps5/sleep/core.c
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,183 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PS5 / PS5 Pro system sleep.
@@ -19461,11 +19461,9 @@ index 000000000000..3b113a7ee814
 +#include "rest.h"
 +
 +/*
-+ * Waking from rest mode back into Linux depends on the console model and on
-+ * its system software version.  Rest mode is only offered with the test
-+ * option S3_RESUME_ENABLED=1; rest.c also needs the system software version
-+ * and its offsets for it.  Otherwise suspend to idle is the only system
-+ * sleep.
++ * Rest mode is only offered with the test option S3_RESUME_ENABLED=1 and a
++ * system software version offsets.c has an entry for.  Otherwise suspend to
++ * idle is the only system sleep.
 + */
 +static bool s3_resume_enabled;
 +
@@ -19825,21 +19823,22 @@ index 000000000000..690ad80858e1
 +}
 diff --git a/drivers/ps5/sleep/image.c b/drivers/ps5/sleep/image.c
 new file mode 100644
-index 000000000000..067a28e1fe6f
+index 000000000000..8d44d68e3d2b
 --- /dev/null
 +++ b/drivers/ps5/sleep/image.c
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,181 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * The console's own kernel image stays resident in reserved memory.  Its
-+ * text address comes from the boot loader's parameter block and is checked
-+ * against two of its globals.  The system software version comes from the
-+ * build label in its data; only a window of VERSION_SCAN_LEN bytes is
-+ * searched.
++ * The console's own kernel image stays resident in reserved memory.  The
++ * boot loader's parameter block gives its text addresses and the hypervisor
++ * base; the hypervisor's parameter block repeats the physical address and
++ * gives the text size.  The system software version comes from the build
++ * label in its data; only a window of VERSION_SCAN_LEN bytes is searched.
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
 +#include <linux/ctype.h>
++#include <linux/init.h>
 +#include <linux/io.h>
 +#include <linux/ioport.h>
 +#include <linux/mm.h>
@@ -19848,7 +19847,10 @@ index 000000000000..067a28e1fe6f
 +#include <linux/unaligned.h>
 +#include "rest.h"
 +
-+#define IMAGE_READ_LIMIT	0x3d00000	/* image.c reads below text + this */
++/* upper bound for the text size from the hypervisor's parameter block */
++#define TEXT_SIZE_MAX		0x3d00000
++/* from the hypervisor base: every hypervisor address the wake path uses */
++#define HV_SPAN			0x400000
 +#define VERSION_SCAN_START	0x1500000	/* 21 MiB into the text */
 +#define VERSION_SCAN_LEN	0x800000	/* 8 MiB searched for the label */
 +
@@ -19858,26 +19860,19 @@ index 000000000000..067a28e1fe6f
 +	       REGION_DISJOINT;
 +}
 +
-+/* The u64 at text_pa + off, below text + IMAGE_READ_LIMIT; never System RAM. */
-+static int img_u64(u64 text_pa, u64 off, u64 *v)
-+{
-+	u64 pa = text_pa + off;
-+	void *m;
++/* From the boot loader's parameter block, set at init. */
++u64 ps5r_hv_base __ro_after_init;
++static u64 text_pa __ro_after_init, text_va __ro_after_init;
 +
-+	if (off + sizeof(*v) > IMAGE_READ_LIMIT || is_ram(pa, sizeof(*v)))
-+		return -EPERM;
-+	m = memremap(pa, sizeof(*v), MEMREMAP_WB);
-+	if (!m)
-+		return -ENOMEM;
-+	*v = get_unaligned_le64(m);
-+	memunmap(m);
-+	return 0;
-+}
-+
-+/* Text PA and VA from the boot loader's parameter block; needs no offsets. */
-+static int image_locate(struct ps5r_image *s)
++/*
++ * Reads the boot loader's parameter block; needs no offsets.  The text
++ * address computed from its seed has to match the one it also stores, as a
++ * check that the block is laid out as expected.  ps5r_image_find() checks
++ * the hypervisor's parameter block at the base.
++ */
++int __init ps5r_hv_locate(void)
 +{
-+	u64 window, adj, extra;
++	u64 window, adj, extra, stored, hv;
 +	u32 seed, mask;
 +	u8 *m;
 +
@@ -19886,25 +19881,37 @@ index 000000000000..067a28e1fe6f
 +		return -ENOMEM;
 +	if (memcmp(m + 0xf7c, "SSLP", 4)) {
 +		memunmap(m);
-+		pr_err("no boot parameter block at %#x\n", PS5_BOOTPARAM_PA + 0xf7c);
++		pr_err("no boot parameter block at %#x, rest mode stays off\n",
++		       PS5_BOOTPARAM_PA + 0xf7c);
 +		return -ENODEV;
 +	}
 +	seed = get_unaligned_le32(m + 0xf7c + 0x12c);
 +	window = get_unaligned_le64(m + 0x6f4);
 +	mask = m[0xf7c + 0x129] ? 0x0fffffff : 0x1fffffff;
++	/* stored in 64 KiB units */
++	stored = (u64)get_unaligned_le32(m + 0xf7c + 0x1e8) << 16;
++	hv = (u64)get_unaligned_le32(m + 0xf7c + 0x20c) << 16;
 +	memunmap(m);
 +	adj = (u32)(seed << 16) & mask;
 +	extra = (u64)(seed & 0x10000) << 14;
-+	s->text_pa = window + 0x210000 + adj;
-+	s->text_va = 0xffffffff80210000ULL + adj + extra;
++	text_pa = window + 0x210000 + adj;
++	text_va = 0xffffffff80210000ULL + adj + extra;
 +	if (window & 0x3fffffff) {	/* wake.c maps it as 1 GiB */
-+		pr_err("boot parameters seed %08x window %#llx: unexpected window\n", seed, window);
++		pr_err("boot parameters seed %08x window %#llx: unexpected window, rest mode stays off\n",
++		       seed, window);
 +		return -ENODEV;
 +	}
++	if (stored != text_pa || !hv || is_ram(hv, HV_SPAN)) {
++		pr_err("boot parameters: text %#llx (computed %#llx), hypervisor %#llx: rest mode stays off\n",
++		       stored, text_pa, hv);
++		return -ENODEV;
++	}
++	ps5r_hv_base = hv;
++	pr_info("hypervisor at %#llx\n", ps5r_hv_base);
 +	return 0;
 +}
 +
-+static bool all_digits(const u8 *p, unsigned int n)
++static bool __init all_digits(const u8 *p, unsigned int n)
 +{
 +	while (n--)
 +		if (!isdigit(*p++))
@@ -19916,7 +19923,7 @@ index 000000000000..067a28e1fe6f
 + * "<major>.<minor>" after "/releases/", one or two digits then exactly two:
 + * 0x1320 for 13.20 (the form the offsets table uses), else -EINVAL.
 + */
-+static int parse_version(const u8 *v, const u8 *end)
++static int __init parse_version(const u8 *v, const u8 *end)
 +{
 +	unsigned int major_len = (v + 1 < end && isdigit(v[1])) ? 2 : 1;
 +	const u8 *minor = v + major_len + 1;
@@ -19931,21 +19938,18 @@ index 000000000000..067a28e1fe6f
 +
 +/*
 + * The running system software version from the build label (0x1320 for
-+ * 13.20), or a negative errno.  Also fills in the text address.
++ * 13.20), or a negative errno.
 + */
-+int ps5r_image_version(struct ps5r_image *s)
++int __init ps5r_image_version(void)
 +{
 +	static const char tag[] = "/releases/";
 +	const size_t tlen = sizeof(tag) - 1;
 +	const u8 *m, *p, *end;
 +	int ret;
 +
-+	ret = image_locate(s);
-+	if (ret)
-+		return ret;
-+	if (is_ram(s->text_pa + VERSION_SCAN_START, VERSION_SCAN_LEN))
++	if (is_ram(text_pa + VERSION_SCAN_START, VERSION_SCAN_LEN))
 +		return -EPERM;
-+	m = memremap(s->text_pa + VERSION_SCAN_START, VERSION_SCAN_LEN,
++	m = memremap(text_pa + VERSION_SCAN_START, VERSION_SCAN_LEN,
 +		     MEMREMAP_WB);
 +	if (!m)
 +		return -ENOMEM;
@@ -19969,24 +19973,39 @@ index 000000000000..067a28e1fe6f
 +	return ret;
 +}
 +
-+/* Text PA and VA, checked against the image's globals (needs ps5r_off). */
++/*
++ * Text PA, VA and size.  PA and size come from the hypervisor's parameter
++ * block at its base: u32 size, "PHBS", and at PHBS_TEXT the text address
++ * and size, u32s in 64 KiB units.  The PA has to match the computed one;
++ * the VA is the computed one.
++ */
++#define PHBS_TEXT	0xc
++
 +int ps5r_image_find(struct ps5r_image *s)
 +{
-+	u64 gpa = 0, gva = 0;
-+	int ret;
++	u64 pa = 0, size = 0;
++	u8 *m;
 +
-+	ret = image_locate(s);
-+	if (ret)
-+		return ret;
-+	if (img_u64(s->text_pa, ps5r_off->g_text_pa, &gpa) ||
-+	    img_u64(s->text_pa, ps5r_off->g_text_va, &gva) ||
-+	    gpa != s->text_pa || gva != s->text_va) {
-+		pr_err("image globals disagree: text pa %#llx va %#llx (computed %#llx %#llx)\n",
-+		       gpa, gva, s->text_pa, s->text_va);
++	m = memremap(ps5r_hv_base, PAGE_SIZE, MEMREMAP_WB);
++	if (!m)
++		return -ENOMEM;
++	if (get_unaligned_le32(m) >= PHBS_TEXT + 8 &&
++	    !memcmp(m + 4, "PHBS", 4)) {
++		pa = (u64)get_unaligned_le32(m + PHBS_TEXT) << 16;
++		size = (u64)get_unaligned_le32(m + PHBS_TEXT + 4) << 16;
++	}
++	memunmap(m);
++	if (pa != text_pa || !size || size > TEXT_SIZE_MAX ||
++	    is_ram(pa, size)) {
++		pr_err("hypervisor parameters at %#llx give text %#llx + %#llx (computed text %#llx)\n",
++		       ps5r_hv_base, pa, size, text_pa);
 +		return -ENODEV;
 +	}
++	s->text_pa = pa;
++	s->text_va = text_va;
++	s->text_size = size;
 +	pr_debug("image text pa %#llx va %#llx size %#x\n",
-+		 s->text_pa, s->text_va, ps5r_off->text_size);
++		 s->text_pa, s->text_va, s->text_size);
 +	return 0;
 +}
 diff --git a/drivers/ps5/sleep/mp3.c b/drivers/ps5/sleep/mp3.c
@@ -20169,231 +20188,100 @@ index 000000000000..64ef0355ed54
 +EXPORT_SYMBOL(ps5_mp3_kept_session);
 diff --git a/drivers/ps5/sleep/offsets.c b/drivers/ps5/sleep/offsets.c
 new file mode 100644
-index 000000000000..4903c45b7534
+index 000000000000..0a44287167cd
 --- /dev/null
 +++ b/drivers/ps5/sleep/offsets.c
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,87 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Offsets for each supported system software version.  Without an entry
 + * for the running version there is no rest mode, only suspend to idle.
 + */
-+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
-+
++#include <linux/cache.h>
++#include <linux/errno.h>
 +#include <linux/init.h>
-+#include <linux/ioport.h>
 +#include <linux/kernel.h>
-+#include <linux/mm.h>
-+#include <asm/cpuid/api.h>
-+#include "offsets.h"
++#include "rest.h"
 +
-+/*
-+ * The hypervisor sits in a 32 MiB region the Linux loader reserves for it:
-+ * 0x62800000 on a PS5, 0x8e0000000 on a PS5 Pro, where the hypervisor starts
-+ * 8 MiB into the region.  The model is told apart by CPUID 1 EAX, the same
-+ * value the loader checks.
-+ */
-+#define PS5_PRO_CPUID_1_EAX	0x00840fd0	/* family 0x17, model 0x4d, stepping 0 */
-+#define HV_REGION_PS5		0x062800000ULL
-+#define HV_REGION_PS5_PRO	0x8e0000000ULL
-+#define HV_REGION_SIZE		0x2000000
-+#define HV_START_PS5_PRO	0x800000
-+
-+/* On a PS5 Pro the text physical address is held 0x50 bytes further on. */
-+#define PS5_PRO_G_TEXT_PA_SHIFT	0x50
-+
-+static bool ps5r_is_pro(void)
-+{
-+	return cpuid_eax(1) == PS5_PRO_CPUID_1_EAX;
-+}
-+
-+/* PS5 values; ps5r_offsets_find() moves g_text_pa for a PS5 Pro. */
-+static const struct ps5r_offsets ps5r_offsets_table[] __initconst = {
-+	{
-+		.fw		= 0x1120,
-+		.hv_cave	= 0x6f00,
-+		.hv_vmexit	= 0x47551,
-+		.hv_heap	= 0x81048,
-+		.hv_pcpu	= 0x80a60,
-+		.hv_pcpu_vmcb	= 0xa8,
-+		.text_size	= 0xd30000,
-+		.g_text_pa	= 0x3ba1328,
-+		.g_text_va	= 0x1abd4b0,
-+		.kr_cfi		= 0x4ebf90,
-+		.kr_cave	= 0xd2b000,
-+		.kr_cave_len	= 0x5000,	/* padding to the end of text */
-+		.kr_ctx_ptr	= 0x34e6400,
-+		.kr_gdtdesc	= 0x34e6480,
-+		.kr_root	= 0x3b33d80,
-+		.kr_pop_rdx	= 0x347abb,
-+		.kr_loop	= 0x30335a,
-+		.kr_pop_rdi	= 0x24ae38,
-+		.kr_pop_rsi	= 0x20b970,
-+		.kr_ap_start	= 0xc87e20,
-+	},
-+	{
-+		.fw		= 0x1200,
-+		.hv_cave	= 0x6f00,
-+		.hv_vmexit	= 0x3374d,
-+		.hv_heap	= 0x83028,
-+		.hv_pcpu	= 0x82a60,
-+		.hv_pcpu_vmcb	= 0xa8,
-+		.text_size	= 0xd50000,
-+		.g_text_pa	= 0x3bd9328,
-+		.g_text_va	= 0x1ad44b0,
-+		.kr_cfi		= 0x4f9fd0,
-+		.kr_cave	= 0x123440,
-+		.kr_cave_len	= 0x2b78,
-+		.kr_ctx_ptr	= 0x35096e0,
-+		.kr_gdtdesc	= 0x3509760,
-+		.kr_root	= 0x3b6be20,
-+		.kr_pop_rdx	= 0x34f66b,
-+		.kr_loop	= 0x30a3fa,
-+		.kr_pop_rdi	= 0x251df8,
-+		.kr_pop_rsi	= 0x212930,
-+		.kr_ap_start	= 0xc9e0d0,
-+	},
-+	{
-+		.fw		= 0x1320,
-+		.hv_cave	= 0x6f00,
-+		.hv_vmexit	= 0x47375,
-+		.hv_heap	= 0x83028,
-+		.hv_pcpu	= 0x82a60,
-+		.hv_pcpu_vmcb	= 0xa8,
-+		.text_size	= 0xcb0000,
-+		.g_text_pa	= 0x3b91328,
-+		.g_text_va	= 0x1a4a4b8,
-+		.kr_cfi		= 0x44e5d0,
-+		.kr_cave	= 0xcac6f0,
-+		.kr_cave_len	= 0x32b8,
-+		.kr_ctx_ptr	= 0x348f2d0,
-+		.kr_gdtdesc	= 0x348f350,
-+		.kr_root	= 0x3b23e60,
-+		.kr_pop_rdx	= 0x2a0d3b,
-+		.kr_loop	= 0x25bb9a,
-+		.kr_pop_rdi	= 0x3cbfad,
-+		.kr_pop_rsi	= 0x632731,
-+		.kr_ap_start	= 0xc0a310,
-+	},
-+	{
-+		.fw		= 0x1360,
-+		.hv_cave	= 0x6f00,
-+		.hv_vmexit	= 0x47375,
-+		.hv_heap	= 0x83028,
-+		.hv_pcpu	= 0x82a60,
-+		.hv_pcpu_vmcb	= 0xa8,
-+		.text_size	= 0xcc0000,
-+		.g_text_pa	= 0x3bb5328,
-+		.g_text_va	= 0x1a5d4b8,
-+		.kr_cfi		= 0x44f8c0,
-+		.kr_cave	= 0xcb92c0,
-+		.kr_cave_len	= 0x6910,
-+		.kr_ctx_ptr	= 0x349f120,
-+		.kr_gdtdesc	= 0x349f1a0,
-+		.kr_root	= 0x3b47e60,
-+		.kr_pop_rdx	= 0x2a0f7b,
-+		.kr_loop	= 0x25bbda,
-+		.kr_pop_rdi	= 0x28ce6d,
-+		.kr_pop_rsi	= 0x34cb91,
-+		.kr_ap_start	= 0xc16ee0,
-+	},
++struct ps5r_offsets {
++	u16 fw;
++	u32 hv_vmexit;
 +};
 +
-+const struct ps5r_offsets *ps5r_off __ro_after_init;
-+static struct ps5r_offsets ps5r_model_off __ro_after_init;
++/*
++ * The VM exit handler's offset from the hypervisor base, the same on a PS5
++ * and a PS5 Pro.
++ */
++static const struct ps5r_offsets ps5r_offsets_table[] __initconst = {
++	{ .fw = 0x0300, .hv_vmexit = 0x2cbcb },
++	{ .fw = 0x0310, .hv_vmexit = 0x2cbcb },
++	{ .fw = 0x0320, .hv_vmexit = 0x2cbcb },
++	{ .fw = 0x0321, .hv_vmexit = 0x2cbcb },
++	{ .fw = 0x0400, .hv_vmexit = 0x2b45d },
++	{ .fw = 0x0402, .hv_vmexit = 0x2b45d },
++	{ .fw = 0x0403, .hv_vmexit = 0x2b45d },
++	{ .fw = 0x0450, .hv_vmexit = 0x2b45d },
++	{ .fw = 0x0451, .hv_vmexit = 0x2b45d },
++	{ .fw = 0x0500, .hv_vmexit = 0x2ebd0 },
++	{ .fw = 0x0502, .hv_vmexit = 0x2ebd0 },
++	{ .fw = 0x0510, .hv_vmexit = 0x2ebd0 },
++	{ .fw = 0x0550, .hv_vmexit = 0x2dfeb },
++	{ .fw = 0x0600, .hv_vmexit = 0x41ce0 },
++	{ .fw = 0x0602, .hv_vmexit = 0x41ce0 },
++	{ .fw = 0x0650, .hv_vmexit = 0x41d50 },
++	{ .fw = 0x0700, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0701, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0720, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0740, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0760, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0761, .hv_vmexit = 0x3d800 },
++	{ .fw = 0x0800, .hv_vmexit = 0x457ae },
++	{ .fw = 0x0820, .hv_vmexit = 0x457ae },
++	{ .fw = 0x0840, .hv_vmexit = 0x457ae },
++	{ .fw = 0x0860, .hv_vmexit = 0x457ae },
++	{ .fw = 0x0900, .hv_vmexit = 0x4709e },
++	{ .fw = 0x0920, .hv_vmexit = 0x4709e },
++	{ .fw = 0x0940, .hv_vmexit = 0x4709e },
++	{ .fw = 0x0960, .hv_vmexit = 0x470de },
++	{ .fw = 0x1000, .hv_vmexit = 0x47488 },
++	{ .fw = 0x1001, .hv_vmexit = 0x47488 },
++	{ .fw = 0x1020, .hv_vmexit = 0x47488 },
++	{ .fw = 0x1040, .hv_vmexit = 0x47488 },
++	{ .fw = 0x1060, .hv_vmexit = 0x474a8 },
++	{ .fw = 0x1100, .hv_vmexit = 0x47551 },
++	{ .fw = 0x1120, .hv_vmexit = 0x47551 },
++	{ .fw = 0x1140, .hv_vmexit = 0x47551 },
++	{ .fw = 0x1160, .hv_vmexit = 0x47551 },
++	{ .fw = 0x1200, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1202, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1220, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1240, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1260, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1270, .hv_vmexit = 0x3374d },
++	{ .fw = 0x1300, .hv_vmexit = 0x47375 },
++	{ .fw = 0x1320, .hv_vmexit = 0x47375 },
++	{ .fw = 0x1340, .hv_vmexit = 0x47375 },
++	{ .fw = 0x1342, .hv_vmexit = 0x47375 },
++	{ .fw = 0x1360, .hv_vmexit = 0x47375 },
++};
 +
-+const struct ps5r_offsets * __init ps5r_offsets_find(u16 fw)
++u32 ps5r_hv_vmexit __ro_after_init;
++
++int __init ps5r_offsets_find(u16 fw)
 +{
 +	unsigned int i;
 +
 +	for (i = 0; i < ARRAY_SIZE(ps5r_offsets_table); i++) {
-+		if (ps5r_offsets_table[i].fw != fw)
-+			continue;
-+		ps5r_model_off = ps5r_offsets_table[i];
-+		if (ps5r_is_pro())
-+			ps5r_model_off.g_text_pa += PS5_PRO_G_TEXT_PA_SHIFT;
-+		return &ps5r_model_off;
++		if (ps5r_offsets_table[i].fw == fw) {
++			ps5r_hv_vmexit = ps5r_offsets_table[i].hv_vmexit;
++			return 0;
++		}
 +	}
-+	return NULL;
++	return -ENOENT;
 +}
-+
-+u64 ps5r_hv_base;
-+
-+/* The hypervisor base for this console model, 0 or -ENODEV. */
-+int ps5r_hv_locate(void)
-+{
-+	bool pro = ps5r_is_pro();
-+	u64 region = pro ? HV_REGION_PS5_PRO : HV_REGION_PS5;
-+
-+	if (region_intersects(region, HV_REGION_SIZE, IORESOURCE_SYSTEM_RAM,
-+			      IORES_DESC_NONE) != REGION_DISJOINT) {
-+		pr_err("hypervisor region %#llx is System RAM, rest mode stays off\n",
-+		       region);
-+		return -ENODEV;
-+	}
-+	ps5r_hv_base = region + (pro ? HV_START_PS5_PRO : 0);
-+	pr_info("%s, hypervisor at %#llx\n", pro ? "PS5 Pro" : "PS5",
-+		ps5r_hv_base);
-+	return 0;
-+}
-diff --git a/drivers/ps5/sleep/offsets.h b/drivers/ps5/sleep/offsets.h
-new file mode 100644
-index 000000000000..0ebddf9bd901
---- /dev/null
-+++ b/drivers/ps5/sleep/offsets.h
-@@ -0,0 +1,49 @@
-+/* SPDX-License-Identifier: GPL-2.0 */
-+#ifndef PS5_REST_OFFSETS_H
-+#define PS5_REST_OFFSETS_H
-+
-+#include <linux/types.h>
-+
-+/*
-+ * Addresses and offsets that change with the system software version, one
-+ * entry per version (offsets.c).  fw is the version found by image.c:
-+ * 0x1320 for 13.20.
-+ */
-+struct ps5r_offsets {
-+	u16 fw;
-+
-+	/* hypervisor, offsets from its base (ps5r_hv_base) */
-+	u32 hv_cave;		/* code gap that gets the escape stub */
-+	u32 hv_vmexit;		/* VM exit handler, hooked by the Linux loader */
-+	u32 hv_heap;		/* heap base pointer */
-+	u32 hv_pcpu;		/* per-CPU block pointers, 16 of them */
-+	u32 hv_pcpu_vmcb;	/* VMCB pointer in a per-CPU block */
-+
-+	/* resident image, offsets from its text start */
-+	u32 text_size;
-+	u32 g_text_pa;		/* holds the text physical address */
-+	u32 g_text_va;		/* holds the text virtual address */
-+	u32 kr_cfi;		/* byte the Linux loader changes */
-+	u32 kr_cave;		/* padding the Linux loader fills */
-+	u32 kr_cave_len;
-+	u32 kr_ctx_ptr;		/* CPU 0 saved context pointer */
-+	u32 kr_gdtdesc;		/* CPU 0 GDT limit (u16), base (u64) */
-+	u32 kr_root;		/* page table root used on resume */
-+	u32 kr_pop_rdx;		/* pop %rdx; ret */
-+	u32 kr_loop;		/* jmp . */
-+	u32 kr_pop_rdi;		/* pop %rdi; ret */
-+	u32 kr_pop_rsi;		/* pop %rsi; ret */
-+	u32 kr_ap_start;	/* AP start hypercall wrapper */
-+};
-+
-+/* The running version's entry, set first at init. */
-+extern const struct ps5r_offsets *ps5r_off;
-+
-+const struct ps5r_offsets *ps5r_offsets_find(u16 fw);
-+
-+/* Hypervisor base physical address for this console model, set at init. */
-+extern u64 ps5r_hv_base;
-+
-+int ps5r_hv_locate(void);
-+
-+#endif
 diff --git a/drivers/ps5/sleep/psp.c b/drivers/ps5/sleep/psp.c
 new file mode 100644
-index 000000000000..b263383a2c2a
+index 000000000000..208ad9b6c7d9
 --- /dev/null
 +++ b/drivers/ps5/sleep/psp.c
 @@ -0,0 +1,766 @@
@@ -20737,7 +20625,7 @@ index 000000000000..b263383a2c2a
 +	/* the resident image's text */
 +	*(u64 *)(m + 0x50) = st->text_pa;
 +	*(u64 *)(m + 0x58) = st->text_va;
-+	*(u32 *)(m + 0x60) = ps5r_off->text_size;
++	*(u32 *)(m + 0x60) = st->text_size;
 +	/*
 +	 * The connect passes the buffer's base address, and the PSP reads the
 +	 * request from the host slot.  Later requests pass their slot's own
@@ -21165,10 +21053,10 @@ index 000000000000..b263383a2c2a
 +}
 diff --git a/drivers/ps5/sleep/rest.c b/drivers/ps5/sleep/rest.c
 new file mode 100644
-index 000000000000..d9fba2dfb2c3
+index 000000000000..e77a4e9bfb7e
 --- /dev/null
 +++ b/drivers/ps5/sleep/rest.c
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,318 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Rest mode (ACPI S3) with Linux kept in memory, prepared for every rest.
@@ -21204,8 +21092,8 @@ index 000000000000..d9fba2dfb2c3
 + * the wake they come back before the devices resume, as after any other
 + * suspend; resume_early of the ps5-rest device brings them back when the
 + * suspend fails after step 4.  spcie resume_noirq sets the Salina
-+ * subsystems up.  At post suspend the wake path is disarmed, and after a
-+ * rest that did not happen the button notifications are turned back on.
++ * subsystems up.  After a rest that did not happen the button notifications
++ * are turned back on at post suspend.
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
@@ -21229,7 +21117,7 @@ index 000000000000..d9fba2dfb2c3
 +
 +static struct cpumask offlined;		/* CPUs this rest took down */
 +static struct ps5r_image prep_image;	/* found by the current prepare */
-+static bool rest_prepared, wake_armed, cpus_frozen, psp_done;
++static bool rest_prepared, cpus_frozen, psp_done;
 +
 +/*
 + * Each freeze_secondary_cpus() disables CPU hotplug once more and wants
@@ -21295,10 +21183,6 @@ index 000000000000..d9fba2dfb2c3
 +/* At post suspend, after a wake or a rest that did not happen. */
 +static void restore(void)
 +{
-+	if (wake_armed) {
-+		ps5r_wake_disarm();
-+		wake_armed = false;
-+	}
 +	ps5r_emc_restore();
 +	usb_wake_restore();
 +	rest_prepared = false;
@@ -21352,8 +21236,7 @@ index 000000000000..d9fba2dfb2c3
 +
 +/*
 + * suspend_late of the ps5-rest device: every device's suspend callback has
-+ * run.  An error here aborts the suspend with the CPUs back online; the
-+ * wake path is disarmed at post suspend.
++ * run.  An error here aborts the suspend with the CPUs back online.
 + */
 +static int ps5r_suspend_late(struct device *dev)
 +{
@@ -21369,10 +21252,9 @@ index 000000000000..d9fba2dfb2c3
 +	if (ret)
 +		goto fail;
 +	pr_debug("online CPUs %*pbl\n", cpumask_pr_args(cpu_online_mask));
-+	ret = ps5r_wake_arm(prep_image.text_pa, prep_image.text_va);
++	ret = ps5r_wake_arm(&prep_image);
 +	if (ret)
 +		goto fail;
-+	wake_armed = true;
 +	ret = ps5r_psp_presleep(&prep_image);
 +	if (ret)
 +		goto fail;
@@ -21450,25 +21332,23 @@ index 000000000000..d9fba2dfb2c3
 +	struct ps5r_image st;
 +	int fw, ret;
 +
++	if (ps5r_hv_locate())
++		return -ENODEV;
 +	/*
-+	 * Without the system software version, or without offsets for it, no
++	 * Without the system software version, or without an offset for it, no
 +	 * rest mode: suspend to idle only.
 +	 */
-+	fw = ps5r_image_version(&st);
++	fw = ps5r_image_version();
 +	if (fw < 0) {
 +		pr_err("system software version not found in the image (%pe), rest mode stays off\n",
 +		       ERR_PTR(fw));
 +		return -ENODEV;
 +	}
-+	ps5r_off = ps5r_offsets_find(fw);
-+	if (!ps5r_off) {
-+		pr_err("no offsets for system software %x.%02x, rest mode stays off\n",
++	if (ps5r_offsets_find(fw)) {
++		pr_err("no offset for system software %x.%02x, rest mode stays off\n",
 +		       fw >> 8, fw & 0xff);
 +		return -ENODEV;
 +	}
-+	pr_info("offsets for system software %x.%02x\n", fw >> 8, fw & 0xff);
-+	if (ps5r_hv_locate())
-+		return -ENODEV;
 +
 +	if (!spcie_is_initialized())
 +		return -ENODEV;
@@ -21497,16 +21377,15 @@ index 000000000000..d9fba2dfb2c3
 +}
 diff --git a/drivers/ps5/sleep/rest.h b/drivers/ps5/sleep/rest.h
 new file mode 100644
-index 000000000000..fc4786bcab64
+index 000000000000..fef934f10941
 --- /dev/null
 +++ b/drivers/ps5/sleep/rest.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,64 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +#ifndef PS5_REST_H
 +#define PS5_REST_H
 +
 +#include <linux/types.h>
-+#include "offsets.h"
 +
 +/*
 + * rest.c, for core.c.  ps5_rest_init() at init, when rest mode is allowed.
@@ -21522,6 +21401,7 @@ index 000000000000..fc4786bcab64
 +/* The console's own kernel image, resident in reserved memory. */
 +struct ps5r_image {
 +	u64 text_pa, text_va;
++	u32 text_size;
 +};
 +
 +/* rest.c: settings */
@@ -21529,7 +21409,22 @@ index 000000000000..fc4786bcab64
 +
 +/* image.c */
 +int ps5r_image_find(struct ps5r_image *s);
-+int ps5r_image_version(struct ps5r_image *s);
++int ps5r_image_version(void);
++
++/*
++ * ps5r_hv_locate() runs first at init: it sets the hypervisor base physical
++ * address, and the text addresses the two above use, from the boot loader's
++ * parameter block.
++ */
++extern u64 ps5r_hv_base;
++int ps5r_hv_locate(void);
++
++/*
++ * offsets.c: the VM exit handler's offset from ps5r_hv_base for the running
++ * version, set at init; ps5r_offsets_find() returns -ENOENT without an entry.
++ */
++extern u32 ps5r_hv_vmexit;
++int ps5r_offsets_find(u16 fw);
 +
 +/* emc.c */
 +int ps5r_icc(u8 svc, u16 type, const u8 *data, size_t n, u8 *reply,
@@ -21547,42 +21442,37 @@ index 000000000000..fc4786bcab64
 +
 +/* wake.c */
 +void ps5r_carrier_reserve(void);
-+int ps5r_wake_arm(unsigned long text_pa, unsigned long text_va);
-+void ps5r_wake_disarm(void);
++int ps5r_wake_arm(const struct ps5r_image *st);
 +
 +#endif
 diff --git a/drivers/ps5/sleep/wake.c b/drivers/ps5/sleep/wake.c
 new file mode 100644
-index 000000000000..c9ba7a7ea96d
+index 000000000000..16fd9544ee74
 --- /dev/null
 +++ b/drivers/ps5/sleep/wake.c
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,513 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Wake path.  Linux runs without the hypervisor after boot, so a rest-mode
-+ * wake resumes the resident image, not Linux.  Its three resume pointers
-+ * (saved context, page table root, GDT) are pointed at pages owned here
-+ * (the blob).  The fake context returns into a chain through image code,
-+ * so no blob page has to be executable under nested paging.
++ * wake enters the resident image, not Linux: the firmware reloads the
++ * hypervisor and enters the image at its text start + ENTRY_OFF on the boot
++ * CPU, in guest mode.  Arming puts ps5w_bsp_entry there.
 + *
-+ * The chain starts the other APs (APIC IDs 1-14) on a wait stub in the
-+ * carrier page, then AP KR_APIC on a payload that clears nested paging in the 16
-+ * VMCBs and writes two patches into the hypervisor: an escape stub at
-+ * HV_CAVE_PA (load the blob's page tables, jump to ps5w_entry) and a jump
-+ * to it from the VM exit handler at HV_VMEXIT_PA.  It then stores 0x1401.
-+ * The chain ends in a stub in the image's code cave on the boot CPU, which
-+ * waits for 0x1401 and does a vmmcall.  The VM exit takes every CPU into
-+ * ps5w_entry in host mode: it leaves SVM, drops INIT redirection and turns
-+ * the IOMMU off (as the Linux loader does).  The boot CPU then enters
-+ * Linux's S3 resume entry wakeup_long64 through ps5w_resume_shim
-+ * (saved_magic check, the blob's IDT); the other CPUs halt until Linux
-+ * starts them with INIT/SIPI.  The wake reloads the hypervisor, so its
-+ * patches do not outlive the wake.
++ * ps5w_bsp_entry loads page tables owned here (the blob) and starts APs
++ * 1-14 on a wait stub in the carrier page, then AP PATCH_APIC on a payload
++ * that writes two patches into the hypervisor: an escape stub at HV_CAVE_PA
++ * (load the blob's page tables, jump to ps5w_entry) and a jump to it from
++ * the VM exit handler at HV_VMEXIT_PA.  Once the payload stores 0x1401,
++ * every CPU does a vmmcall, which takes it into ps5w_entry in host mode:
++ * it leaves SVM, drops INIT redirection, and on the boot CPU turns the
++ * IOMMU off (as the Linux loader does) and enters Linux's S3 resume entry
++ * wakeup_long64 through ps5w_resume_shim (saved_magic check, the blob's
++ * IDT).  The other CPUs halt until Linux starts them with INIT/SIPI.  Each
++ * wake reloads the hypervisor, so its patches never need undoing.
 + *
-+ * The two image text ranges the Linux loader changed (a check byte and the
-+ * code cave, which then holds the boot CPU's stub) are put back while
-+ * armed, and the loader's bytes on disarm.  Offsets come from offsets.c,
-+ * keyed on the system software version.
++ * Nothing else in the image is changed, and ps5w_bsp_entry stays in place
++ * after a wake or a suspend that failed.  The VM exit handler's offset
++ * comes from offsets.c, keyed on the system software version.
 + */
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
@@ -21598,25 +21488,20 @@ index 000000000000..c9ba7a7ea96d
 +#include "rest.h"
 +
 +/* hypervisor code gap that gets the escape stub, and its VM exit handler */
-+#define HV_CAVE_PA	(ps5r_hv_base + ps5r_off->hv_cave)
-+#define HV_VMEXIT_PA	(ps5r_hv_base + ps5r_off->hv_vmexit)
++#define HV_CAVE		0x6f00
++#define HV_CAVE_PA	(ps5r_hv_base + HV_CAVE)
++#define HV_VMEXIT_PA	(ps5r_hv_base + ps5r_hv_vmexit)
 +#define IOMMU_CTRL	0xfdd80018
-+/*
-+ * the AP that clears nested paging and patches the hypervisor; APIC IDs 1
-+ * up to it, except the boot CPU, are started on the wait stub
-+ */
-+#define KR_APIC		15
-+#define KR_CR4		0x6e0		/* PAE MCE PGE OSFXSR OSXMMEXCPT */
-+#define KR_MAP_LEN	0x3c00000	/* of the image text, mapped while armed */
++/* the AP that patches the hypervisor; APs below it start on the wait stub */
++#define PATCH_APIC	15
++/* where the firmware enters the image on the wake */
++#define ENTRY_OFF	0x10
 +
 +/*
 + * The carrier page and where its stubs go, see ps5w_car_start.  The status
-+ * word: 0x1400 NP cleared, 0x1401 hypervisor patched, 0xf000 | i VMCB i not
-+ * as expected.
++ * word: 0x1401 hypervisor patched.
 + */
 +#define CARRIER_PA	0x3ffff000	/* root-0 executable, see ps5r_carrier_reserve() */
-+#define CARRIER_PARK	0x800		/* where the payload parks on a mismatch */
-+#define CARRIER_HVWRITE	0xc80		/* AP hypervisor-write stub */
 +#define CARRIER_ESC	0xd00		/* escape stub copied to HV_CAVE_PA */
 +#define CARRIER_RT	0xd40		/* VM exit route copied to HV_VMEXIT_PA */
 +#define CARRIER_APWAIT	0xe00		/* the other APs' wait stub */
@@ -21628,21 +21513,19 @@ index 000000000000..c9ba7a7ea96d
 +extern void wakeup_long64(void);
 +extern long saved_magic;
 +
-+/* image text PA and VA, from ps5r_wake_arm(); image.c checked the window */
-+static ulong kr_text_pa;
-+static ulong kr_text_va;
-+
 +/* Stub, copied into page 0 of the blob and run there at its physical address. */
 +extern const u8 ps5w_blob_start[], ps5w_blob_end[], ps5w_entry[];
 +extern const u8 ps5w_resume_shim[], ps5w_fault[];
-+extern const u8 ps5w_p_target[], ps5w_p_stack[], ps5w_p_bspid[];
++extern const u8 ps5w_p_target[], ps5w_p_stack[];
 +extern const u8 ps5w_p_savedmagic[], ps5w_p_wake[], ps5w_idt[], ps5w_p_idtdesc[];
 +extern const u8 ps5w_p_gdtdesc[];
 +
++/* The boot CPU entry, copied into the image, and its CR3 immediate. */
++extern const u8 ps5w_bsp_entry[], ps5w_bsp_end[], ps5w_bsp_cr3[];
++
 +/* The carrier page image, and where the hypervisor addresses go into it. */
-+extern const u8 ps5w_car_start[], ps5w_car_end[], ps5w_car_wait[];
-+extern const u8 ps5w_car_wait_end[], ps5w_car_heap[], ps5w_car_pcpu[];
-+extern const u8 ps5w_car_vmcb[], ps5w_car_hv_cave[], ps5w_car_hv_vmexit[];
++extern const u8 ps5w_car_start[], ps5w_car_end[];
++extern const u8 ps5w_car_hv_cave[], ps5w_car_hv_vmexit[];
 +extern const u8 ps5w_car_esc_cr3[], ps5w_car_esc_entry[], ps5w_car_rt_cave[];
 +
 +asm(
@@ -21679,7 +21562,7 @@ index 000000000000..c9ba7a7ea96d
 +"	.pushsection .rodata.ps5w, \"a\"\n"
 +"	.balign 16\n"
 +"	.globl ps5w_blob_start, ps5w_entry, ps5w_resume_shim, ps5w_fault\n"
-+"	.globl ps5w_p_target, ps5w_p_stack, ps5w_p_bspid\n"
++"	.globl ps5w_p_target, ps5w_p_stack\n"
 +"	.globl ps5w_p_savedmagic, ps5w_p_wake, ps5w_idt, ps5w_p_idtdesc\n"
 +"	.globl ps5w_p_gdtdesc, ps5w_blob_end\n"
 +"ps5w_blob_start:\n"
@@ -21690,9 +21573,8 @@ index 000000000000..c9ba7a7ea96d
 +"	mov	ps5w_p_stack(%rip), %rsp\n"
 +"	mov	$1, %eax\n"
 +"	cpuid\n"
-+"	shr	$24, %ebx\n"
-+"	cmp	ps5w_p_bspid(%rip), %ebx\n"
-+"	jne	3f\n"
++"	shr	$24, %ebx\n"			/* APIC ID, 0 on the boot CPU */
++"	jnz	3f\n"
 +/* boot CPU */
 +"	PS5W_LEAVE_SVM\n"
 +"	movabs	$" __stringify(IOMMU_CTRL) ", %rax\n"
@@ -21746,8 +21628,6 @@ index 000000000000..c9ba7a7ea96d
 +"	.balign 16\n"
 +"ps5w_p_target:	.quad 0\n"
 +"ps5w_p_stack:	.quad 0\n"
-+"ps5w_p_bspid:	.long 0\n"
-+"	.balign 8\n"
 +"ps5w_p_savedmagic:	.quad 0\n"
 +"ps5w_p_wake:	.quad 0\n"
 +"	.balign 16\n"
@@ -21761,66 +21641,58 @@ index 000000000000..c9ba7a7ea96d
 +"	.quad 0\n"
 +"ps5w_blob_end:\n"
 +/*
-+ * The carrier page, copied to CARRIER_PA, where the APs are started on the
-+ * wake.  Physical addressing under the blob's identity CR3.  ps5w_car_*
-+ * addresses and offsets are filled in at arm time.
++ * The boot CPU entry, at the image's text start + ENTRY_OFF.  The firmware
++ * enters it on the wake in guest mode with interrupts off, on its own page
++ * tables, GDT, IDT and stack.  Instructions and immediates only: no stack
++ * use, no data reads from the image.  It loads the blob's image-window PML4
++ * (which maps this code at the same address), starts APs 1 up to
++ * PATCH_APIC - 1 on the wait stub and PATCH_APIC on the payload with the AP
++ * start hypercall (r12 and r14 hold across it), then waits for 0x1401 and
++ * does a vmmcall like the wait stub.  ps5w_bsp_cr3 is filled in at arm time.
 + */
 +"	.balign 16\n"
-+"	.globl ps5w_car_start, ps5w_car_end, ps5w_car_wait, ps5w_car_wait_end\n"
-+"	.globl ps5w_car_heap, ps5w_car_pcpu, ps5w_car_vmcb, ps5w_car_hv_cave\n"
++"	.globl ps5w_bsp_entry, ps5w_bsp_end, ps5w_bsp_cr3\n"
++"ps5w_bsp_entry:\n"
++"	movabs	$0, %r14\n"
++"ps5w_bsp_cr3 = . - 8\n"		/* the blob's image-window PML4 */
++"	mov	%r14, %cr3\n"
++"	mov	$1, %r12d\n"
++"1:	mov	$" CAR_PA(CARRIER_APWAIT) ", %ecx\n"
++"	mov	%r14, %rbx\n"
++"	mov	%r12d, %edx\n"
++"	mov	$0xf, %eax\n"
++"	vmmcall\n"
++"	inc	%r12d\n"
++"	cmp	$" __stringify(PATCH_APIC) ", %r12d\n"
++"	jb	1b\n"
++"	mov	$" CAR_PA(0) ", %ecx\n"
++"	mov	%r14, %rbx\n"
++"	mov	%r12d, %edx\n"
++"	mov	$0xf, %eax\n"
++"	vmmcall\n"
++"	mov	$" CAR_PA(CARRIER_STATUS) ", %edi\n"
++"2:	mov	(%rdi), %eax\n"
++"	cmp	$0x1401, %eax\n"
++"	jne	2b\n"
++"	vmmcall\n"
++"	jmp	.\n"
++"ps5w_bsp_end:\n"
++/*
++ * The carrier page, copied to CARRIER_PA, where the APs are started on the
++ * wake.  Physical addressing under the blob's identity CR3.  ps5w_car_*
++ * addresses are filled in at arm time.
++ */
++"	.balign 16\n"
++"	.globl ps5w_car_start, ps5w_car_end, ps5w_car_hv_cave\n"
 +"	.globl ps5w_car_hv_vmexit, ps5w_car_esc_cr3, ps5w_car_esc_entry\n"
 +"	.globl ps5w_car_rt_cave\n"
 +"ps5w_car_start:\n"
 +/*
-+ * AP payload (KR_APIC, entry CARRIER_PA).  For each of the 16 VMCBs: expect
-+ * NESTED_CTRL 9 (NP|GMET) and [vmcb + 0xb8] == 1, then clear NESTED_CTRL.NP
-+ * and VMCB_CLEAN.  The hypervisor's pointers are physical once its heap
-+ * base is subtracted.  Done: status 0x1400, on to the hypervisor-write
-+ * stub.  Mismatch: status 0xf000 | i, park.
++ * AP payload (PATCH_APIC, entry CARRIER_PA), with the hypervisor's code
++ * writable through the blob's 1:1 map: copy the escape stub to HV_CAVE_PA
++ * and the route to HV_VMEXIT_PA, store 0x1401, then vmmcall, which the
++ * patched handler turns into an escape like the other CPUs'.
 + */
-+"	movabs	$0, %rsi\n"
-+"ps5w_car_heap = . - 8\n"			/* the heap base pointer */
-+"	mov	(%rsi), %rsi\n"
-+"	movabs	$0, %rdx\n"
-+"ps5w_car_pcpu = . - 8\n"			/* the per-CPU block pointers */
-+"	xor	%ecx, %ecx\n"
-+"1:	mov	(%rdx,%rcx,8), %r8\n"
-+"	test	%r8, %r8\n"
-+"	jz	2f\n"
-+"	sub	%rsi, %r8\n"
-+"	{disp32} mov 0(%r8), %r8\n"
-+"ps5w_car_vmcb = . - 4\n"			/* the VMCB pointer in a block */
-+"	test	%r8, %r8\n"
-+"	jz	2f\n"
-+"	sub	%rsi, %r8\n"
-+"	cmpl	$9, 0x90(%r8)\n"
-+"	jne	3f\n"
-+"	cmpl	$1, 0xb8(%r8)\n"
-+"	jne	3f\n"
-+"	andl	$-2, 0x90(%r8)\n"
-+"	movl	$0, 0xc0(%r8)\n"
-+"2:	inc	%rcx\n"
-+"	cmp	$16, %rcx\n"
-+"	jb	1b\n"
-+"	movabs	$" CAR_PA(CARRIER_STATUS) ", %rax\n"
-+"	movl	$0x1400, (%rax)\n"
-+"	movabs	$" CAR_PA(CARRIER_HVWRITE) ", %rax\n"
-+"	jmp	*%rax\n"
-+"3:	movabs	$" CAR_PA(CARRIER_STATUS) ", %rax\n"
-+"	or	$0xf000, %ecx\n"
-+"	mov	%ecx, (%rax)\n"
-+"	movabs	$" CAR_PA(CARRIER_PARK) ", %rax\n"
-+"	jmp	*%rax\n"
-+CAR_ORG(CARRIER_PARK)
-+"	jmp	.\n"
-+/*
-+ * Hypervisor-write stub, run by KR_APIC at root 0 (host) after the payload,
-+ * with the hypervisor's code writable through the blob's 1:1 map: copy the
-+ * escape stub to HV_CAVE_PA and the route to HV_VMEXIT_PA, store 0x1401,
-+ * then vmmcall, which the patched handler turns into an escape like the
-+ * other CPUs'.
-+ */
-+CAR_ORG(CARRIER_HVWRITE)
 +"	mov	$" CAR_PA(CARRIER_ESC) ", %esi\n"
 +"	movabs	$0, %rdi\n"
 +"ps5w_car_hv_cave = . - 8\n"
@@ -21854,57 +21726,49 @@ index 000000000000..c9ba7a7ea96d
 +"	jmp	*%rax\n"
 +".Lps5w_rt_end:\n"
 +/*
-+ * Escape wait, run in the guest: by the other APs from the carrier page
-+ * (their entry) and by the boot CPU from the image's code cave (executable
-+ * for the guest), where the chain ends.  Spin on the status until
-+ * KR_APIC's 0x1401, the hypervisor patches are in (no pause: PAUSE may be
-+ * intercepted, and no VM exit may happen while the handler is being
-+ * written), then vmmcall: the patched handler takes it to HV_CAVE_PA, host
-+ * mode, ps5w_entry.  jmp . if the vmmcall ever returns.
++ * Wait stub, the entry of APs 1 up to PATCH_APIC - 1 (guest mode): spin
++ * until 0x1401, the hypervisor is patched, then vmmcall into the escape.
++ * No PAUSE in the loop: it may be intercepted, and no VM exit may happen
++ * while the handler is being written.
 + */
 +CAR_ORG(CARRIER_APWAIT)
-+"ps5w_car_wait:\n"
 +"	mov	$" CAR_PA(CARRIER_STATUS) ", %edi\n"
 +"1:	mov	(%rdi), %eax\n"
 +"	cmp	$0x1401, %eax\n"
 +"	jne	1b\n"
 +"	vmmcall\n"
 +"	jmp	.\n"
-+"ps5w_car_wait_end:\n"
 +"ps5w_car_end:\n"
 +"	.popsection\n"
 +);
 +
 +/*
-+ * Blob pages: 0 code, 1 PML4, 2 PDPT (1:1), 3 stack; for the image resume:
-+ * 4 PML4, 5 PDPT (image window), 6 context, GDT, TSS, per-CPU page, 7 IDT,
-+ * 8 chain
++ * Blob pages: 0 code, 1 PML4, 2 PDPT (1:1), 3 stack; for the boot CPU entry
++ * and the APs: 4 PML4, 5 PDPT (image window).  Allocated at the first arm
++ * and kept.
 + */
-+#define BLOB_ORDER	4
++#define BLOB_ORDER	3
 +
 +static struct page *blob_pages;
 +static u8 *blob;		/* direct-map address of page 0 */
-+static u64 blob_pa, pml4_pa;
++static u64 blob_pa;
 +
 +#define FIELD(sym)	(blob + ((sym) - ps5w_blob_start))
 +#define STUB_PA		(blob_pa + (ps5w_entry - ps5w_blob_start))
++#define BLOB_PAGE(n)	(blob + (n) * PAGE_SIZE)
++#define BLOB_PA(n)	(blob_pa + (n) * PAGE_SIZE)
 +
 +static void build_blob(void)
 +{
-+	u64 *pml4, *pdpt;
-+	u64 stack_top;
++	u64 *pml4 = (u64 *)BLOB_PAGE(1), *pdpt = (u64 *)BLOB_PAGE(2);
 +	int i;
 +
 +	memcpy(blob, ps5w_blob_start, ps5w_blob_end - ps5w_blob_start);
-+	pml4 = (u64 *)(blob + PAGE_SIZE);
-+	pdpt = (u64 *)(blob + 2 * PAGE_SIZE);
-+	pml4_pa = blob_pa + PAGE_SIZE;
-+	stack_top = blob_pa + 4 * PAGE_SIZE;
 +
 +	/* 1:1 map of the first 512 GiB with 1 GiB pages; 2-4 GiB (MMIO) uncached */
 +	for (i = 0; i < 512; i++)
 +		pdpt[i] = ((u64)i << 30) | 0x83 | (i == 2 || i == 3 ? 0x18 : 0);
-+	pml4[0] = (blob_pa + 2 * PAGE_SIZE) | 0x3;
++	pml4[0] = BLOB_PA(2) | 0x3;
 +	/*
 +	 * Linux's whole kernel top-half (direct map, vmalloc task stacks, kernel
 +	 * text/modules): the wakeup_long64 hand-off reloads saved_rsp (a vmalloc'd
@@ -21928,8 +21792,7 @@ index 000000000000..c9ba7a7ea96d
 +	*(u64 *)FIELD(ps5w_p_savedmagic) = (unsigned long)&saved_magic;
 +	*(u64 *)FIELD(ps5w_p_target) =
 +		blob_pa + (ps5w_resume_shim - ps5w_blob_start);
-+	*(u64 *)FIELD(ps5w_p_stack) = stack_top;
-+	*(u32 *)FIELD(ps5w_p_bspid) = cpu_physical_id(0);
++	*(u64 *)FIELD(ps5w_p_stack) = BLOB_PA(4);	/* top of page 3 */
 +	/*
 +	 * The resume GDT is CPU 0's real kernel GDT: restore_processor_state
 +	 * loads __USER_DS 0x2b (GDT index 5), and a GDT in the blob is unmapped
@@ -21956,134 +21819,20 @@ index 000000000000..c9ba7a7ea96d
 +	}
 +}
 +
-+static u8 *kr_map;			/* image text, WB */
-+static bool kr_globals_set, kr_text_set;
-+static u64 kr_saved_ctx, kr_saved_root, kr_saved_gdtbase;
-+static u16 kr_saved_gdtlim;
-+static u8 kr_saved_cfi, *kr_saved_cave;
-+
-+#define KR_PAGE(n)	(blob + (n) * PAGE_SIZE)
-+#define KR_PA(n)	(blob_pa + (n) * PAGE_SIZE)
-+
 +/*
-+ * AP start (rdi = APIC id, rsi = guest entry, rdx = the blob's image-window
-+ * PML4): the wrapper is stack-neutral and rets to the next chain entry.
++ * The page tables the boot CPU entry loads and the APs start with: 1:1 (the
++ * blob's PDPT) and the image window, as 1 GiB pages, at both slots the
++ * image maps it at.
 + */
-+static u64 *kr_chain_ap_start(u64 *c, u64 apic, u64 rsi)
++static void build_entry_tables(const struct ps5r_image *st)
 +{
-+	const struct ps5r_offsets *o = ps5r_off;
++	u64 *pml4 = (u64 *)BLOB_PAGE(4), *pdpt = (u64 *)BLOB_PAGE(5);
++	u64 win_pa = st->text_pa - (st->text_va & 0x3fffffff);
 +
-+	*c++ = kr_text_va + o->kr_pop_rdi;
-+	*c++ = apic;
-+	*c++ = kr_text_va + o->kr_pop_rsi;
-+	*c++ = rsi;
-+	*c++ = kr_text_va + o->kr_pop_rdx;
-+	*c++ = KR_PA(4);
-+	*c++ = kr_text_va + o->kr_ap_start;
-+	return c;
-+}
-+
-+static void kr_build(void)
-+{
-+	const struct ps5r_offsets *o = ps5r_off;
-+	u64 *pml4 = (u64 *)KR_PAGE(4), *pdpt = (u64 *)KR_PAGE(5);
-+	u8 *p6 = KR_PAGE(6);
-+	u64 *gdt = (u64 *)(p6 + 0x200), *idt = (u64 *)KR_PAGE(7);
-+	u64 *chain = (u64 *)KR_PAGE(8), *c = chain;
-+	u64 gdt_pa = KR_PA(6) + 0x200, tss_pa = KR_PA(6) + 0x300;
-+	u64 pcpu_pa = KR_PA(6) + 0x800, loop = kr_text_va + o->kr_loop;
-+	u64 win_pa = kr_text_pa - (kr_text_va & 0x3fffffff);
-+	u32 bsp = cpu_physical_id(0);
-+	int i, n = 0;
-+
-+	/*
-+	 * 1:1 (the blob's PDPT) and the image window, as 1 GiB pages, at both
-+	 * slots the image maps it at
-+	 */
-+	pml4[0] = KR_PA(2) | 0x3;
-+	pml4[511] = KR_PA(5) | 0x3;
++	pml4[0] = BLOB_PA(2) | 0x3;
++	pml4[511] = BLOB_PA(5) | 0x3;
 +	pdpt[510] = win_pa | 0x83;
 +	pdpt[511] = win_pa | 0x83;
-+
-+	/*
-+	 * GDT layout for the image: 0x13/0x1b user data, 0x20 code, 0x28 data,
-+	 * 0x48 TSS
-+	 */
-+	gdt[2] = 0x00cff3000000ffffULL;
-+	gdt[3] = 0x00cff3000000ffffULL;
-+	gdt[4] = 0x00af9b000000ffffULL;
-+	gdt[5] = 0x00cf93000000ffffULL;
-+	gdt[9] = 0x67 | ((tss_pa & 0xffffff) << 16) | (0x89ULL << 40) |
-+		 ((tss_pa >> 24 & 0xff) << 56);
-+	gdt[10] = tss_pa >> 32;
-+	put_unaligned_le16(0x68, p6 + 0x300 + 0x66);	/* no I/O bitmap */
-+	/* the resume path clears the TSS busy bit through %gs:0x7d0 */
-+	*(u64 *)(p6 + 0x800 + 0x7d0) = gdt_pa + 0x48;
-+
-+	for (i = 0; i < 256; i++) {
-+		idt[2 * i] = (loop & 0xffff) | (0x20ULL << 16) | (0x8eULL << 40) |
-+			     ((loop & 0xffff0000ULL) << 32);
-+		idt[2 * i + 1] = loop >> 32;
-+	}
-+
-+	/*
-+	 * The other APs first, each on the wait stub: they spin without any VM
-+	 * exit until KR_APIC's 0x1401, so none of them exits while the handler
-+	 * is half written, and the boot CPU's own hypercall exits are over by
-+	 * the time KR_APIC patches.
-+	 */
-+	for (i = 1; i < KR_APIC; i++) {
-+		if (i == bsp)
-+			continue;
-+		c = kr_chain_ap_start(c, i, CARRIER_PA + CARRIER_APWAIT);
-+		n++;
-+	}
-+	/* then KR_APIC on the payload; the boot CPU rets into the cave stub */
-+	c = kr_chain_ap_start(c, KR_APIC, CARRIER_PA);
-+	*c++ = kr_text_va + o->kr_cave;
-+
-+	/* the fake saved context */
-+	memset(p6, 0, 0x200);
-+	*(u64 *)(p6 + 0x28) = KR_PA(8);			/* rsp: the chain */
-+	*(u64 *)(p6 + 0x38) = chain[0];			/* rip */
-+	*(u64 *)(p6 + 0x48) = pcpu_pa;			/* GS base */
-+	*(u64 *)(p6 + 0x58) = 0x80050033;		/* CR0 */
-+	*(u64 *)(p6 + 0x68) = KR_PA(4);			/* CR3 */
-+	*(u64 *)(p6 + 0x70) = KR_CR4;
-+	*(u64 *)(p6 + 0x98) = 0xffff0ff0;		/* DR6 */
-+	*(u64 *)(p6 + 0xa0) = 0x400;			/* DR7 */
-+	put_unaligned_le16(0xfff, p6 + 0xea);		/* IDT */
-+	put_unaligned_le64(KR_PA(7), p6 + 0xec);
-+	put_unaligned_le16(0x48, p6 + 0xfe);		/* TR */
-+	*(u64 *)(p6 + 0x120) = 0xd01;			/* EFER */
-+
-+	pr_debug("image PML4 %#llx (window %#llx), context %#llx, GDT %#llx, IDT %#llx, chain %#llx (%td entries): start %d APs on the wait stub %#x, then apic %d on the payload, then the cave stub %#lx\n",
-+		 KR_PA(4), win_pa, KR_PA(6), gdt_pa, KR_PA(7), KR_PA(8),
-+		 c - chain, n, CARRIER_PA + CARRIER_APWAIT, KR_APIC,
-+		 kr_text_va + o->kr_cave);
-+}
-+
-+static void kr_restore(void)
-+{
-+	const struct ps5r_offsets *o = ps5r_off;
-+
-+	if (kr_globals_set) {
-+		put_unaligned_le64(kr_saved_ctx, kr_map + o->kr_ctx_ptr);
-+		put_unaligned_le64(kr_saved_root, kr_map + o->kr_root);
-+		put_unaligned_le16(kr_saved_gdtlim, kr_map + o->kr_gdtdesc);
-+		put_unaligned_le64(kr_saved_gdtbase, kr_map + o->kr_gdtdesc + 2);
-+		kr_globals_set = false;
-+	}
-+	if (kr_text_set) {
-+		kr_map[o->kr_cfi] = kr_saved_cfi;
-+		memcpy(kr_map + o->kr_cave, kr_saved_cave, o->kr_cave_len);
-+		kr_text_set = false;
-+	}
-+	kfree(kr_saved_cave);
-+	kr_saved_cave = NULL;
-+	if (kr_map)
-+		memunmap(kr_map);
-+	kr_map = NULL;
 +}
 +
 +#define CARRIER_PFN	(CARRIER_PA >> PAGE_SHIFT)
@@ -22115,9 +21864,9 @@ index 000000000000..c9ba7a7ea96d
 + * The carrier is the page the APs are started at on the wake: the
 + * firmware's identity mapping makes it executable at root 0.  Normally it
 + * was reserved at boot (ps5r_carrier_reserve()) or memmap= covers it.
-+ * Otherwise it is Linux RAM: take it from the page allocator for as long as
-+ * the wake path is armed.  alloc_contig_range() moves anything movable out
-+ * of it first.  A page Linux cannot move (slab, page tables) fails the arm
++ * Otherwise it is Linux RAM: take it from the page allocator at the first
++ * arm and keep it.  alloc_contig_range() moves anything movable out of it
++ * first.  A page Linux cannot move (slab, page tables) fails the arm
 + * instead, so nothing here writes over memory someone else owns.
 + */
 +static int ps5w_carrier_take(void)
@@ -22128,6 +21877,8 @@ index 000000000000..c9ba7a7ea96d
 +		pr_debug("carrier %#x reserved at boot\n", CARRIER_PA);
 +		return 0;
 +	}
++	if (carrier_taken)
++		return 0;
 +	if (region_intersects(CARRIER_PA, PAGE_SIZE, IORESOURCE_SYSTEM_RAM,
 +			      IORES_DESC_NONE) == REGION_DISJOINT) {
 +		pr_debug("carrier %#x is not System RAM (memmap=), using it as is\n",
@@ -22146,17 +21897,10 @@ index 000000000000..c9ba7a7ea96d
 +	return 0;
 +}
 +
-+static void ps5w_carrier_release(void)
-+{
-+	if (carrier_taken)
-+		free_contig_range(CARRIER_PFN, 1);
-+	carrier_taken = false;
-+}
-+
 +#define CAR_FIELD(sym)	(car + ((sym) - ps5w_car_start))
 +
 +/* The carrier page, with the hypervisor's and the blob's addresses. */
-+static int kr_stage_carrier(void)
++static int stage_carrier(void)
 +{
 +	u8 *car;
 +
@@ -22165,91 +21909,60 @@ index 000000000000..c9ba7a7ea96d
 +		return -ENOMEM;
 +	memset(car, 0, PAGE_SIZE);
 +	memcpy(car, ps5w_car_start, ps5w_car_end - ps5w_car_start);
-+	put_unaligned_le64(ps5r_hv_base + ps5r_off->hv_heap, CAR_FIELD(ps5w_car_heap));
-+	put_unaligned_le64(ps5r_hv_base + ps5r_off->hv_pcpu, CAR_FIELD(ps5w_car_pcpu));
-+	put_unaligned_le32(ps5r_off->hv_pcpu_vmcb, CAR_FIELD(ps5w_car_vmcb));
 +	put_unaligned_le64(HV_CAVE_PA, CAR_FIELD(ps5w_car_hv_cave));
 +	put_unaligned_le64(HV_VMEXIT_PA, CAR_FIELD(ps5w_car_hv_vmexit));
-+	put_unaligned_le64(pml4_pa, CAR_FIELD(ps5w_car_esc_cr3));
++	put_unaligned_le64(BLOB_PA(1), CAR_FIELD(ps5w_car_esc_cr3));
 +	put_unaligned_le64(STUB_PA, CAR_FIELD(ps5w_car_esc_entry));
 +	put_unaligned_le64(HV_CAVE_PA, CAR_FIELD(ps5w_car_rt_cave));
-+	pr_debug("carrier staged: hypervisor writes: escape (%#llx) = CR3 %#llx + jmp ps5w_entry %#llx, route (%#llx) -> escape\n",
-+		 HV_CAVE_PA, pml4_pa, STUB_PA, HV_VMEXIT_PA);
 +	memunmap(car);
 +	return 0;
 +}
 +
-+static int kr_setup(void)
++#define BSP_FIELD(e, sym)	((e) + ENTRY_OFF + ((sym) - ps5w_bsp_entry))
++
++/* The boot CPU entry, over the image's code at its text start + ENTRY_OFF. */
++static int write_entry(const struct ps5r_image *st)
 +{
-+	const struct ps5r_offsets *o = ps5r_off;
-+	int ret;
++	u8 *e;
 +
-+	kr_map = memremap(kr_text_pa, KR_MAP_LEN, MEMREMAP_WB);
-+	if (!kr_map)
++	e = memremap(st->text_pa, PAGE_SIZE, MEMREMAP_WB);
++	if (!e)
 +		return -ENOMEM;
-+	ret = kr_stage_carrier();
-+	if (ret)
-+		return ret;
-+	kr_build();
-+
-+	/* undo the Linux loader's text changes, then the boot CPU's stub in the cave */
-+	kr_saved_cave = kmemdup(kr_map + o->kr_cave, o->kr_cave_len, GFP_KERNEL);
-+	if (!kr_saved_cave)
-+		return -ENOMEM;
-+	kr_saved_cfi = kr_map[o->kr_cfi];
-+	kr_text_set = true;
-+	kr_map[o->kr_cfi] = 0x55;
-+	memset(kr_map + o->kr_cave, 0x90, o->kr_cave_len);
-+	memcpy(kr_map + o->kr_cave, ps5w_car_wait, ps5w_car_wait_end - ps5w_car_wait);
-+	pr_debug("image text restored (CFI byte was %#x, cave began %*ph); cave stub at %#lx\n",
-+		 kr_saved_cfi, 8, kr_saved_cave, kr_text_va + o->kr_cave);
-+
-+	kr_saved_ctx = get_unaligned_le64(kr_map + o->kr_ctx_ptr);
-+	kr_saved_root = get_unaligned_le64(kr_map + o->kr_root);
-+	kr_saved_gdtlim = get_unaligned_le16(kr_map + o->kr_gdtdesc);
-+	kr_saved_gdtbase = get_unaligned_le64(kr_map + o->kr_gdtdesc + 2);
-+	kr_globals_set = true;
-+	put_unaligned_le64(KR_PA(6), kr_map + o->kr_ctx_ptr);
-+	put_unaligned_le64(KR_PA(4), kr_map + o->kr_root);
-+	put_unaligned_le16(0x67, kr_map + o->kr_gdtdesc);
-+	put_unaligned_le64(KR_PA(6) + 0x200, kr_map + o->kr_gdtdesc + 2);
-+	pr_debug("image resume pointers (context %#llx, root %#llx, GDT %#llx/%#x) now point at the blob\n",
-+		 kr_saved_ctx, kr_saved_root, kr_saved_gdtbase, kr_saved_gdtlim);
++	memcpy(e + ENTRY_OFF, ps5w_bsp_entry, ps5w_bsp_end - ps5w_bsp_entry);
++	put_unaligned_le64(BLOB_PA(4), BSP_FIELD(e, ps5w_bsp_cr3));
++	memunmap(e);
 +	return 0;
 +}
 +
-+int ps5r_wake_arm(unsigned long text_pa, unsigned long text_va)
++int ps5r_wake_arm(const struct ps5r_image *st)
 +{
 +	int ret;
 +
-+	kr_text_pa = text_pa;
-+	kr_text_va = text_va;
-+
-+	blob_pages = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO, BLOB_ORDER);
-+	if (!blob_pages)
-+		return -ENOMEM;
-+	blob = page_address(blob_pages);
-+	blob_pa = page_to_phys(blob_pages);
++	/* ps5w_bsp_entry and ps5w_entry take APIC ID 0 to be the boot CPU */
++	if (cpu_physical_id(0)) {
++		pr_err("boot CPU APIC ID %u is not 0, not arming\n",
++		       cpu_physical_id(0));
++		return -ENODEV;
++	}
++	if (!blob_pages) {
++		blob_pages = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO,
++					 BLOB_ORDER);
++		if (!blob_pages)
++			return -ENOMEM;
++		blob = page_address(blob_pages);
++		blob_pa = page_to_phys(blob_pages);
++	}
 +	build_blob();
-+	pr_debug("stub at %#llx, PML4 %#llx (pml4[511] %#llx), target %#llx, BSP APIC %u\n",
-+		 blob_pa, pml4_pa, ((u64 *)(blob + PAGE_SIZE))[511],
-+		 *(u64 *)FIELD(ps5w_p_target), *(u32 *)FIELD(ps5w_p_bspid));
++	build_entry_tables(st);
++	pr_debug("blob %#llx, escape stub %#llx, VM exit route %#llx\n",
++		 blob_pa, HV_CAVE_PA, HV_VMEXIT_PA);
 +
 +	ret = ps5w_carrier_take();
 +	if (!ret)
-+		ret = kr_setup();
-+	if (ret)
-+		ps5r_wake_disarm();	/* undoes a partial setup */
++		ret = stage_carrier();
++	if (!ret)
++		ret = write_entry(st);
 +	return ret;
-+}
-+
-+void ps5r_wake_disarm(void)
-+{
-+	kr_restore();
-+	__free_pages(blob_pages, BLOB_ORDER);
-+	ps5w_carrier_release();
-+	blob_pages = NULL;
-+	blob = NULL;
 +}
 diff --git a/drivers/ps5/spcie.c b/drivers/ps5/spcie.c
 new file mode 100644
