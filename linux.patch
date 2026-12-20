@@ -22253,10 +22253,10 @@ index 000000000000..c9ba7a7ea96d
 +}
 diff --git a/drivers/ps5/spcie.c b/drivers/ps5/spcie.c
 new file mode 100644
-index 000000000000..aaa430c84e7d
+index 000000000000..64b34e3f6770
 --- /dev/null
 +++ b/drivers/ps5/spcie.c
-@@ -0,0 +1,1471 @@
+@@ -0,0 +1,1493 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -23641,6 +23641,26 @@ index 000000000000..aaa430c84e7d
 +}
 +
 +/*
++ * The boot setup turns the SuperSpeed USB-C port on (icc_usbc_set_pdcon_op_mode
++ * in spcie_icc_init()); after rest mode the port stays unpowered until that is
++ * sent again.  Sent here, before the USB controllers resume, so a drive on the
++ * port is back in time.  Device interrupts are still off: poll the reply.
++ */
++static void spcie_usbc_on_after_rest(struct device *dev)
++{
++	bool polled = READ_ONCE(icc_dev->polled);
++	int ret;
++
++	WRITE_ONCE(icc_dev->polled, true);
++	ret = icc_usbc_set_pdcon_op_mode(0, 5);
++	WRITE_ONCE(icc_dev->polled, polled);
++	if (ret)
++		dev_warn(dev, "USB-C port not switched on after rest mode: %d\n", ret);
++	else
++		dev_info(dev, "USB-C port switched on after rest mode\n");
++}
++
++/*
 + * Runs before any .resume_early or .resume callback, so the other Salina
 + * functions (GBE, SATA, USB) find their blocks clocked and set up again.
 + */
@@ -23653,6 +23673,7 @@ index 000000000000..aaa430c84e7d
 +
 +	if (!spcie_subsys_gated(sdev)) {
 +		dev_info(dev, "subsystem setup kept over rest mode\n");
++		spcie_usbc_on_after_rest(dev);
 +		return 0;
 +	}
 +
@@ -23674,6 +23695,7 @@ index 000000000000..aaa430c84e7d
 +
 +	WRITE_ONCE(spcie_subsys_down, false);
 +	dev_info(dev, "subsystems set up again after rest mode\n");
++	spcie_usbc_on_after_rest(dev);
 +	return 0;
 +}
 +
