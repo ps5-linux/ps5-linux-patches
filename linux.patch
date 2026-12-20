@@ -18599,10 +18599,10 @@ index 000000000000..79d4f8e5103d
 +MODULE_ALIAS("platform:ps5-cec");
 diff --git a/drivers/ps5/ps5-cpufreq.c b/drivers/ps5/ps5-cpufreq.c
 new file mode 100644
-index 0000000..4efa4d4
+index 0000000..e4abc5a
 --- /dev/null
 +++ b/drivers/ps5/ps5-cpufreq.c
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PS5 CPU frequency driver.
@@ -18719,6 +18719,30 @@ index 0000000..4efa4d4
 +	return 0;
 +}
 +
++/*
++ * A core coming back (CPU hotplug, rest mode): keep the policy as it was.
++ * Without these, the core re-runs ->init() while its SMT sibling is still
++ * offline, and the policy loses the sibling (cpufreq_online() warning).
++ */
++static int ps5_cpufreq_online(struct cpufreq_policy *policy)
++{
++	unsigned int core = topology_core_id(policy->cpu);
++
++	if (core >= PS5_NUM_CORES)
++		return -ENODEV;
++
++	guard(mutex)(&ps5_cpufreq_lock);
++	/* The SMU may have reset the core (rest mode): send the next request again. */
++	ps5_core_sent[core] = -1;
++	policy->cur = ps5_core_khz[core];
++	return 0;
++}
++
++static int ps5_cpufreq_offline(struct cpufreq_policy *policy)
++{
++	return 0;
++}
++
 +static int ps5_cpufreq_set_boost(struct cpufreq_policy *policy, int state)
 +{
 +	unsigned int core;
@@ -18754,6 +18778,8 @@ index 0000000..4efa4d4
 +	.target_index	= ps5_cpufreq_target_index,
 +	.get		= ps5_cpufreq_get,
 +	.init		= ps5_cpufreq_init,
++	.online		= ps5_cpufreq_online,
++	.offline	= ps5_cpufreq_offline,
 +	.set_boost	= ps5_cpufreq_set_boost,
 +};
 +
