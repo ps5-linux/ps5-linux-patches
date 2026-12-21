@@ -182,7 +182,7 @@ up to 5 devices, comma separated, `VID:PIDMIN-PIDMAX` for a range of products.
 
 ### Suspend and rest mode
 
-rest mode (S3, `mem_sleep` deep) wakes back into the same linux session, it is offered with `S3_RESUME_ENABLED=1` on the kernel command line and a supported system software version (11.20, 12.00, 13.20, 13.60). otherwise suspend to idle is the only system sleep. with amdgpu loaded the gpu and the hdmi picture come back after rest mode.
+rest mode (S3, `mem_sleep` deep) wakes back into the same linux session, it is offered with `S3_RESUME_ENABLED=1` on the kernel command line and a supported system software version (3.00 to 13.60). otherwise suspend to idle is the only system sleep. with amdgpu loaded the gpu and the hdmi picture come back after rest mode.
 
 **warning:** rest mode is experimental, so expect it to not work properly. use it at your own risk. rest mode is only tested on a base 12.00 and pro 11.20 and 13.20.
 
