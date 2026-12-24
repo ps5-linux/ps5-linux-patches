@@ -2581,7 +2581,7 @@ index a3f7dabd4955..77f616a11b1c 100644
   * dmi_name_in_serial - Check if string is in the DMI product serial information
   * @str: string to check for
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
-index a9c6f5d4a639..69dffd64b079 100644
+index a9c6f5d4a639..b097b2a24f04 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 @@ -269,6 +269,11 @@ extern int amdgpu_ptl;
@@ -2638,7 +2638,7 @@ index a9c6f5d4a639..69dffd64b079 100644
  	/* KFD
  	 * Must be last --ends in a flexible-array member.
  	 */
-@@ -982,6 +1022,36 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
+@@ -982,6 +1022,39 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
  	return adev->ip_versions[ip][inst];
  }
  
@@ -2670,6 +2670,9 @@ index a9c6f5d4a639..69dffd64b079 100644
 +extern int amdgpu_ps5_sensors;
 +int amdgpu_ps5_sensors_init(struct amdgpu_device *adev);
 +void amdgpu_ps5_sensors_fini(struct amdgpu_device *adev);
++int amdgpu_ps5_reset_init(struct amdgpu_device *adev);
++int amdgpu_ps5_reset_fini(struct amdgpu_device *adev);
++int amdgpu_ps5_gc_reset(struct amdgpu_device *adev);
 +#endif
 +
  static inline struct amdgpu_device *drm_to_adev(struct drm_device *ddev)
@@ -2740,7 +2743,7 @@ index 08ed1eb69558..71d9e999fdc9 100644
  	if (amdgpu_read_platform_bios(adev)) {
  		dev_info(adev->dev, "Fetched VBIOS from platform\n");
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
-index 9269e780feb7..02c683479a76 100644
+index 9269e780feb7..d36bcabe8021 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
 @@ -82,6 +82,13 @@
@@ -3342,19 +3345,6 @@ index 9269e780feb7..02c683479a76 100644
  	/* post card */
  	if (amdgpu_device_need_post(adev)) {
  		r = amdgpu_device_asic_init(adev);
-@@ -4897,6 +5426,12 @@ bool amdgpu_device_should_recover_gpu(struct amdgpu_device *adev)
- 	if (amdgpu_gpu_recovery == 0)
- 		goto disabled;
- 
-+#ifdef CONFIG_X86_PS5
-+	/* No PSP/SMU reset on PS5; only per-queue reset works. */
-+	if (amdgpu_gpu_recovery == -1 && adev->asic_type == CHIP_CYAN_SKILLFISH)
-+		goto disabled;
-+#endif
-+
- 	/* Skip soft reset check in fatal error mode */
- 	if (!amdgpu_ras_is_poison_mode_supported(adev))
- 		return true;
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c
 index 7ab2ad2c5ba9..cd16717fdc9e 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c
@@ -3700,6 +3690,412 @@ index a6f95ff47d24..f280a5c213fd 100644
  	if (amdgpu_dpm_is_overdrive_enabled(adev))
  		return;
  
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c
+new file mode 100644
+index 000000000000..9d904ae2a336
+--- /dev/null
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c
+@@ -0,0 +1,372 @@
++// SPDX-License-Identifier: MIT
++/*
++ * PS5 GPU reset.  The PS5 has no PSP mode 1 reset (its firmware is loaded
++ * directly) and no SMU mode 2 reset, so GPU recovery resets only the GC:
++ * GFX and SDMA are suspended, the GC is soft reset through GRBM and MP1,
++ * and GFX and SDMA are resumed.
++ */
++
++#include <linux/delay.h>
++#include <linux/ps5.h>
++#include <drm/drm_client_event.h>
++
++#include "amdgpu.h"
++#include "amdgpu_dev_coredump.h"
++#include "amdgpu_ras.h"
++#include "amdgpu_reset.h"
++#include "nv.h"
++#include "soc15.h"
++#include "soc15_common.h"
++
++#include "gc/gc_10_1_0_offset.h"
++#include "gc/gc_10_1_0_sh_mask.h"
++
++/* As named in the GC 11 register headers. */
++#define mmGL1C_UTCL0_CNTL1		0x2d42
++#define mmGL1C_UTCL0_CNTL1_BASE_IDX	1
++
++#define PS5_GC_SOFT_RESET	(GRBM_SOFT_RESET__SOFT_RESET_CP_MASK |	\
++				 GRBM_SOFT_RESET__SOFT_RESET_GFX_MASK |	\
++				 GRBM_SOFT_RESET__SOFT_RESET_CPF_MASK |	\
++				 GRBM_SOFT_RESET__SOFT_RESET_CPC_MASK |	\
++				 GRBM_SOFT_RESET__SOFT_RESET_CPG_MASK)
++
++/* GC setup that the soft reset clears, written back after it. */
++static const struct soc15_reg_entry ps5_gc_kept_regs[] = {
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_CU_0) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_CU_1) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_0) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_1) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_2) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_3) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_4) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_5) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_6) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_7) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_8) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSPI_RESOURCE_RESERVE_EN_CU_9) },
++	{ SOC15_REG_ENTRY(GC, 0, mmGL1C_UTCL0_CNTL1) },
++	{ SOC15_REG_ENTRY(GC, 0, mmGL1C_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCHCG_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCHC_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCGTT_GL1C_CLK_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCGTT_CHCG_CLK_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCGTT_CHC_CLK_CTRL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCH_VC5_ENABLE) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSQG_UTCL0_CNTL1) },
++	{ SOC15_REG_ENTRY(GC, 0, mmSQG_UTCL0_CNTL2) },
++	{ SOC15_REG_ENTRY(GC, 0, mmRLC_CGTT_MGCG_OVERRIDE) },
++	{ SOC15_REG_ENTRY(GC, 0, mmCP_MEM_SLP_CNTL) },
++	{ SOC15_REG_ENTRY(GC, 0, mmRLC_MEM_SLP_CNTL) },
++};
++
++/*
++ * amdgpu_gfx_rlc_enter_safe_mode() does nothing with cg_flags 0, as on this
++ * GC.  No safe mode once the RLC is halted: the SMU block stops it at driver
++ * unload.
++ */
++static bool ps5_gc_enter_safe_mode(struct amdgpu_device *adev)
++{
++	if (!adev->gfx.rlc.funcs->is_rlc_enabled(adev))
++		return false;
++	adev->gfx.rlc.funcs->set_safe_mode(adev, 0);
++	return true;
++}
++
++static void ps5_gc_exit_safe_mode(struct amdgpu_device *adev, bool entered)
++{
++	if (entered)
++		adev->gfx.rlc.funcs->unset_safe_mode(adev, 0);
++}
++
++static void ps5_gc_grbm_soft_reset(struct amdgpu_device *adev, u32 mask)
++{
++	u32 tmp = RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
++
++	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, tmp | mask);
++	RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
++	udelay(50);
++	WREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET, tmp & ~mask);
++	RREG32_SOC15(GC, 0, mmGRBM_SOFT_RESET);
++}
++
++/* Run @fn with each compute queue selected. */
++static void ps5_gc_for_each_hqd(struct amdgpu_device *adev,
++				void (*fn)(struct amdgpu_device *adev))
++{
++	u32 me, pipe, queue;
++
++	mutex_lock(&adev->srbm_mutex);
++	for (me = 1; me <= adev->gfx.mec.num_mec; me++)
++		for (pipe = 0; pipe < adev->gfx.mec.num_pipe_per_mec; pipe++)
++			for (queue = 0; queue < adev->gfx.mec.num_queue_per_pipe; queue++) {
++				nv_grbm_select(adev, me, pipe, queue, 0);
++				fn(adev);
++			}
++	nv_grbm_select(adev, 0, 0, 0, 0);
++	mutex_unlock(&adev->srbm_mutex);
++}
++
++static void ps5_gc_hqd_deactivate(struct amdgpu_device *adev)
++{
++	WREG32_SOC15(GC, 0, mmCP_HQD_ACTIVE, 0);
++}
++
++static void ps5_gc_hqd_clear(struct amdgpu_device *adev)
++{
++	WREG32_SOC15(GC, 0, mmCP_HQD_ACTIVE, 0);
++	/* Enabled once before it is turned off, or the CPF stays busy. */
++	WREG32_SOC15(GC, 0, mmCP_HQD_PQ_DOORBELL_CONTROL,
++		     CP_HQD_PQ_DOORBELL_CONTROL__DOORBELL_EN_MASK);
++	WREG32_SOC15(GC, 0, mmCP_HQD_PQ_DOORBELL_CONTROL, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_MSG_TYPE, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_IQ_TIMER, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_IB_CONTROL, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_PERSISTENT_STATE, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_PQ_RPTR, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_PQ_WPTR_LO, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_PQ_WPTR_HI, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_DEQUEUE_REQUEST, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_EOP_WPTR, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_EOP_WPTR_MEM, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_EOP_RPTR, CP_HQD_EOP_RPTR__INIT_FETCHER_MASK);
++	WREG32_SOC15(GC, 0, mmCP_HQD_DMA_OFFLOAD, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_ERROR, 0);
++	WREG32_SOC15(GC, 0, mmCP_HQD_HQ_STATUS0, 0);
++	WREG32_SOC15(GC, 0, mmSPI_COMPUTE_QUEUE_RESET, SPI_COMPUTE_QUEUE_RESET__RESET_MASK);
++}
++
++static void ps5_gc_hqd_start_iq_timer(struct amdgpu_device *adev)
++{
++	WREG32_SOC15(GC, 0, mmCP_HQD_IQ_TIMER, CP_HQD_IQ_TIMER__ACTIVE_MASK |
++		     (0x10 << CP_HQD_IQ_TIMER__WAIT_TIME__SHIFT));
++}
++
++/*
++ * amdgpu does not unmap the compute queues during a reset and the GC reset
++ * keeps their state: deactivate all, reset the CP, clear their state.  A queue
++ * torn down while its IQ timer ran keeps an IQ request pending, and the CP
++ * busy, until the MEC sees the timer expire: run the MEC with a short IQ timer
++ * on every queue.
++ */
++static void ps5_gc_clear_hqds(struct amdgpu_device *adev)
++{
++	u32 mec_cntl = RREG32_SOC15(GC, 0, mmCP_MEC_CNTL);
++	bool safe_mode;
++
++	ps5_gc_for_each_hqd(adev, ps5_gc_hqd_deactivate);
++	safe_mode = ps5_gc_enter_safe_mode(adev);
++	ps5_gc_grbm_soft_reset(adev, GRBM_SOFT_RESET__SOFT_RESET_CP_MASK);
++	ps5_gc_exit_safe_mode(adev, safe_mode);
++	ps5_gc_for_each_hqd(adev, ps5_gc_hqd_clear);
++
++	WREG32_SOC15(GC, 0, mmCP_MEC_CNTL, 0);
++	ps5_gc_for_each_hqd(adev, ps5_gc_hqd_start_iq_timer);
++	fsleep(10000);
++	WREG32_SOC15(GC, 0, mmCP_MEC_CNTL, mec_cntl);
++}
++
++/* Dequeue the gfx queues, reset the VMIDs, then soft reset CP/GFX and the GC. */
++static void ps5_gc_reset_blocks(struct amdgpu_device *adev)
++{
++	struct amdgpu_ring *ring;
++	bool safe_mode;
++	int i, r;
++
++	safe_mode = ps5_gc_enter_safe_mode(adev);
++
++	mutex_lock(&adev->srbm_mutex);
++	for (i = 0; i < adev->gfx.num_gfx_rings; i++) {
++		ring = &adev->gfx.gfx_ring[i];
++		nv_grbm_select(adev, ring->me, ring->pipe, ring->queue, 0);
++		WREG32_SOC15(GC, 0, mmCP_GFX_HQD_DEQUEUE_REQUEST,
++			     CP_GFX_HQD_DEQUEUE_REQUEST__DEQUEUE_REQ_EN_MASK);
++	}
++	nv_grbm_select(adev, 0, 0, 0, 0);
++	mutex_unlock(&adev->srbm_mutex);
++
++	WREG32_SOC15(GC, 0, mmCP_VMID_RESET, CP_VMID_RESET__RESET_REQUEST_MASK);
++	fsleep(1000);
++	WREG32_SOC15(GC, 0, mmCP_VMID_RESET, 0);
++
++	ps5_gc_grbm_soft_reset(adev, PS5_GC_SOFT_RESET);
++	r = ps5_mp1_gc_soft_reset();
++	if (r)
++		dev_err(adev->dev, "MP1 GC soft reset failed %d\n", r);
++
++	ps5_gc_exit_safe_mode(adev, safe_mode);
++}
++
++/* Reset the GC blocks, once more if the GC stays busy. */
++static int ps5_gc_soft_reset(struct amdgpu_device *adev)
++{
++	u32 kept[ARRAY_SIZE(ps5_gc_kept_regs)];
++	int i, r;
++
++	for (i = 0; i < ARRAY_SIZE(kept); i++)
++		kept[i] = RREG32(SOC15_REG_ENTRY_OFFSET(ps5_gc_kept_regs[i]));
++
++	ps5_gc_reset_blocks(adev);
++	r = amdgpu_device_ip_wait_for_idle(adev, AMD_IP_BLOCK_TYPE_GFX);
++	if (r) {
++		ps5_gc_reset_blocks(adev);
++		r = amdgpu_device_ip_wait_for_idle(adev, AMD_IP_BLOCK_TYPE_GFX);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(kept); i++)
++		WREG32(SOC15_REG_ENTRY_OFFSET(ps5_gc_kept_regs[i]), kept[i]);
++
++	if (r)
++		dev_err(adev->dev, "GC busy after reset, GRBM_STATUS 0x%08x\n",
++			RREG32_SOC15(GC, 0, mmGRBM_STATUS));
++	return r;
++}
++
++/*
++ * amdgpu_asic_reset() outside GPU recovery, as at driver unload: GFX and SDMA
++ * are stopped already.  Reset the GC only if it is busy.
++ */
++int amdgpu_ps5_gc_reset(struct amdgpu_device *adev)
++{
++	if (!(RREG32_SOC15(GC, 0, mmGRBM_STATUS) & GRBM_STATUS__GUI_ACTIVE_MASK))
++		return 0;
++
++	dev_info(adev->dev, "PS5 GC reset\n");
++	ps5_gc_clear_hqds(adev);
++	return ps5_gc_soft_reset(adev);
++}
++
++static bool ps5_gc_ip(struct amdgpu_ip_block *ip_block)
++{
++	return ip_block->status.valid &&
++	       (ip_block->version->type == AMD_IP_BLOCK_TYPE_GFX ||
++		ip_block->version->type == AMD_IP_BLOCK_TYPE_SDMA);
++}
++
++static int ps5_gc_prepare_hwcontext(struct amdgpu_reset_control *reset_ctl,
++				    struct amdgpu_reset_context *reset_context)
++{
++	struct amdgpu_device *adev = reset_ctl->handle;
++	struct amdgpu_ip_block *ip;
++	int i, r;
++
++	for (i = 0; i < adev->num_ip_blocks; i++) {
++		ip = &adev->ip_blocks[i];
++		if (!test_bit(AMDGPU_SKIP_COREDUMP, &reset_context->flags) &&
++		    ip->version->funcs->dump_ip_state)
++			ip->version->funcs->dump_ip_state(ip);
++	}
++
++	dev_info(adev->dev, "PS5 GC reset\n");
++	/* Let SDMA finish its copies before both engines are stopped. */
++	if (amdgpu_device_ip_wait_for_idle(adev, AMD_IP_BLOCK_TYPE_SDMA))
++		dev_warn(adev->dev, "SDMA not idle, resetting anyway\n");
++	ps5_gc_clear_hqds(adev);
++
++	amdgpu_device_set_pg_state(adev, AMD_PG_STATE_UNGATE);
++	amdgpu_device_set_cg_state(adev, AMD_CG_STATE_UNGATE);
++	for (i = adev->num_ip_blocks - 1; i >= 0; i--) {
++		ip = &adev->ip_blocks[i];
++		if (!ps5_gc_ip(ip) || !ip->status.hw)
++			continue;
++		r = amdgpu_ip_block_suspend(ip);
++		if (r)
++			return r;
++	}
++	return 0;
++}
++
++static int ps5_gc_perform_reset(struct amdgpu_reset_control *reset_ctl,
++				struct amdgpu_reset_context *reset_context)
++{
++	/* Even if the GC stays busy, the IB tests after the resume decide. */
++	ps5_gc_soft_reset(reset_ctl->handle);
++	return 0;
++}
++
++static int ps5_gc_restore_hwcontext(struct amdgpu_reset_control *reset_ctl,
++				    struct amdgpu_reset_context *reset_context)
++{
++	struct amdgpu_device *adev = reset_ctl->handle;
++	struct amdgpu_ip_block *ip;
++	int i, r;
++
++	/* The GFX hub is part of the GC: set it up again as at init. */
++	r = adev->gfxhub.funcs->gart_enable(adev);
++	if (r)
++		goto out;
++	adev->gfxhub.funcs->set_fault_enable_default(adev,
++		amdgpu_vm_fault_stop != AMDGPU_VM_FAULT_STOP_ALWAYS);
++	adev->gmc.gmc_funcs->flush_gpu_tlb(adev, 0, AMDGPU_GFXHUB(0), 0);
++	amdgpu_vmid_reset_all(adev);
++
++	for (i = 0; i < adev->num_ip_blocks; i++) {
++		ip = &adev->ip_blocks[i];
++		if (!ps5_gc_ip(ip) || ip->status.hw)
++			continue;
++		r = amdgpu_ip_block_resume(ip);
++		if (r)
++			goto out;
++	}
++	amdgpu_device_set_cg_state(adev, AMD_CG_STATE_GATE);
++	amdgpu_device_set_pg_state(adev, AMD_PG_STATE_GATE);
++
++	if (!test_bit(AMDGPU_SKIP_COREDUMP, &reset_context->flags))
++		amdgpu_coredump(adev, false, false, reset_context->job);
++	amdgpu_ras_resume(adev);
++	r = amdgpu_userq_post_reset(adev, false);
++	drm_client_dev_resume(adev_to_drm(adev));
++	amdgpu_irq_gpu_reset_resume_helper(adev);
++	if (!r)
++		r = amdgpu_ib_ring_tests(adev);
++out:
++	if (r) {
++		dev_err(adev->dev, "PS5 GC reset failed %d\n", r);
++		/* amdgpu repeats a reset that returns -EAGAIN, without limit. */
++		return r == -EAGAIN ? -EIO : r;
++	}
++	amdgpu_register_gpu_instance(adev);
++	return 0;
++}
++
++static struct amdgpu_reset_handler ps5_gc_mode2_handler = {
++	.reset_method		= AMD_RESET_METHOD_MODE2,
++	.prepare_hwcontext	= ps5_gc_prepare_hwcontext,
++	.perform_reset		= ps5_gc_perform_reset,
++	.restore_hwcontext	= ps5_gc_restore_hwcontext,
++};
++
++static struct amdgpu_reset_handler *
++ps5_gc_get_reset_handler(struct amdgpu_reset_control *reset_ctl,
++			 struct amdgpu_reset_context *reset_context)
++{
++	struct amdgpu_device *adev = reset_ctl->handle;
++	enum amd_reset_method method = reset_context->method;
++
++	/* After a PCIe link reset amdgpu sets up the whole GPU again itself. */
++	if (test_bit(AMDGPU_SKIP_HW_RESET, &reset_context->flags))
++		return NULL;
++	if (method == AMD_RESET_METHOD_NONE)
++		method = amdgpu_asic_reset_method(adev);
++	return method == AMD_RESET_METHOD_MODE2 ? &ps5_gc_mode2_handler : NULL;
++}
++
++int amdgpu_ps5_reset_init(struct amdgpu_device *adev)
++{
++	struct amdgpu_reset_control *reset_ctl = kzalloc_obj(*reset_ctl);
++
++	if (!reset_ctl)
++		return -ENOMEM;
++	reset_ctl->handle = adev;
++	reset_ctl->active_reset = AMD_RESET_METHOD_NONE;
++	reset_ctl->get_reset_handler = ps5_gc_get_reset_handler;
++	adev->reset_cntl = reset_ctl;
++	return 0;
++}
++
++int amdgpu_ps5_reset_fini(struct amdgpu_device *adev)
++{
++	kfree(adev->reset_cntl);
++	adev->reset_cntl = NULL;
++	return 0;
++}
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c
+index 428c3cbc4a40..6d270c331af9 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c
+@@ -194,6 +194,11 @@ int amdgpu_reset_init(struct amdgpu_device *adev)
+ 	case IP_VERSION(13, 0, 10):
+ 		ret = smu_v13_0_10_reset_init(adev);
+ 		break;
++#ifdef CONFIG_X86_PS5
++	case IP_VERSION(11, 0, 8):
++		ret = amdgpu_ps5_reset_init(adev);
++		break;
++#endif
+ 	default:
+ 		break;
+ 	}
+@@ -218,6 +223,11 @@ int amdgpu_reset_fini(struct amdgpu_device *adev)
+ 	case IP_VERSION(13, 0, 10):
+ 		ret = smu_v13_0_10_reset_fini(adev);
+ 		break;
++#ifdef CONFIG_X86_PS5
++	case IP_VERSION(11, 0, 8):
++		ret = amdgpu_ps5_reset_fini(adev);
++		break;
++#endif
+ 	default:
+ 		break;
+ 	}
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h b/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h
 index 015623b8fd05..1f8cb0e21f8f 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_ring.h
@@ -4329,7 +4725,7 @@ index c70657bc089b..6cebe353ff94 100644
  	/* The sequence of these two function calls matters.*/
  	gmc_v10_0_init_golden_registers(adev);
 diff --git a/drivers/gpu/drm/amd/amdgpu/nv.c b/drivers/gpu/drm/amd/amdgpu/nv.c
-index 96faaf8c5737..4d024e397871 100644
+index 96faaf8c5737..fe37ea11615a 100644
 --- a/drivers/gpu/drm/amd/amdgpu/nv.c
 +++ b/drivers/gpu/drm/amd/amdgpu/nv.c
 @@ -24,6 +24,7 @@
@@ -4340,7 +4736,30 @@ index 96faaf8c5737..4d024e397871 100644
  
  #include <drm/amdgpu_drm.h>
  
-@@ -830,6 +831,10 @@ static int nv_common_early_init(struct amdgpu_ip_block *ip_block)
+@@ -437,6 +438,9 @@ nv_asic_reset_method(struct amdgpu_device *adev)
+ 				  amdgpu_reset_method);
+ 
+ 	switch (amdgpu_ip_version(adev, MP1_HWIP, 0)) {
++#ifdef CONFIG_X86_PS5
++	case IP_VERSION(11, 0, 8):
++#endif
+ 	case IP_VERSION(11, 5, 0):
+ 	case IP_VERSION(11, 5, 2):
+ 	case IP_VERSION(13, 0, 1):
+@@ -471,6 +475,12 @@ static int nv_asic_reset(struct amdgpu_device *adev)
+ 		ret = amdgpu_dpm_baco_reset(adev);
+ 		break;
+ 	case AMD_RESET_METHOD_MODE2:
++#ifdef CONFIG_X86_PS5
++		if (adev->asic_type == CHIP_CYAN_SKILLFISH) {
++			ret = amdgpu_ps5_gc_reset(adev);
++			break;
++		}
++#endif
+ 		dev_info(adev->dev, "MODE2 reset\n");
+ 		ret = nv_asic_mode2_reset(adev);
+ 		break;
+@@ -830,6 +840,10 @@ static int nv_common_early_init(struct amdgpu_ip_block *ip_block)
  		adev->cg_flags = 0;
  		adev->pg_flags = 0;
  		adev->external_rev_id = adev->rev_id + 0x82;
@@ -4351,7 +4770,7 @@ index 96faaf8c5737..4d024e397871 100644
  		break;
  	case IP_VERSION(10, 3, 6):
  		adev->cg_flags = AMD_CG_SUPPORT_GFX_MGCG |
-@@ -987,8 +992,48 @@ static int nv_common_suspend(struct amdgpu_ip_block *ip_block)
+@@ -987,8 +1001,48 @@ static int nv_common_suspend(struct amdgpu_ip_block *ip_block)
  	return nv_common_hw_fini(ip_block);
  }
  
@@ -16639,10 +17058,10 @@ index 000000000000..42b344f47724
 +#endif
 diff --git a/drivers/ps5/mp1.c b/drivers/ps5/mp1.c
 new file mode 100644
-index 000000000000..9dfa9c6f9cf0
+index 000000000000..3a3ab91e075f
 --- /dev/null
 +++ b/drivers/ps5/mp1.c
-@@ -0,0 +1,1027 @@
+@@ -0,0 +1,1037 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -16717,6 +17136,7 @@ index 000000000000..9dfa9c6f9cf0
 +#define PPSMC_MSG_UniversalModeEntry			0x22
 +#define PPSMC_MSG_UniversalModeExit			0x23
 +#define PPSMC_MSG_SleepEntry				0x24
++#define PPSMC_MSG_InitiateGcRsmuSoftReset		0x2E
 +#define PPSMC_MSG_GfxCacWeightOperation			0x2F
 +#define PPSMC_MSG_L3CacWeightOperation			0x30
 +#define PPSMC_MSG_GetGfxFrequency			0x37
@@ -17379,6 +17799,15 @@ index 000000000000..9dfa9c6f9cf0
 +			mp1_bapm_write_param(i, set->bapm_param[i][1]);
 +	}
 +}
++
++/* GC soft reset, for amdgpu GPU recovery. */
++int ps5_mp1_gc_soft_reset(void)
++{
++	struct mp1_msg msg = {};
++
++	return mp1fw_sendmsg(&msg, PPSMC_MSG_InitiateGcRsmuSoftReset);
++}
++EXPORT_SYMBOL(ps5_mp1_gc_soft_reset);
 +
 +void mp1_viola_enable_wgps(void)
 +{
@@ -25750,10 +26179,10 @@ index 63774ae2bf71..3806c533892c 100644
  #define PCI_VENDOR_ID_WINBOND2		0x1050
 diff --git a/include/linux/ps5.h b/include/linux/ps5.h
 new file mode 100755
-index 000000000000..7fe6692f2ec2
+index 000000000000..fd7909e3ff48
 --- /dev/null
 +++ b/include/linux/ps5.h
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,329 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _LINUX_PS5_H
@@ -26033,6 +26462,7 @@ index 000000000000..7fe6692f2ec2
 +void ps5_mp1_s3_resume(void);
 +void ps5_mp1_viola_init(void);
 +void mp1_viola_enable_wgps(void);
++int ps5_mp1_gc_soft_reset(void);
 +int ps5_mp1_query_gfxclk(u32 *mhz);
 +int ps5_mp1_request_gfxclk(u32 mhz);
 +int ps5_mp1_request_core_pstate(u8 core_mask, u8 pstate);
@@ -28374,14 +28804,14 @@ index 4f7905c3412b..29ab86e621ff 100644
  				      struct gendisk *disk)
  {
 diff --git a/drivers/gpu/drm/amd/amdgpu/Makefile b/drivers/gpu/drm/amd/amdgpu/Makefile
-index 105b9dcc19a2..6f6f4853ec50 100644
+index 105b9dcc19a2..0a65d74a86b6 100644
 --- a/drivers/gpu/drm/amd/amdgpu/Makefile
 +++ b/drivers/gpu/drm/amd/amdgpu/Makefile
 @@ -78,6 +78,8 @@ amdgpu-$(CONFIG_PROC_FS) += amdgpu_fdinfo.o
  
  amdgpu-$(CONFIG_PERF_EVENTS) += amdgpu_pmu.o
  
-+amdgpu-$(CONFIG_X86_PS5) += amdgpu_ps5_sensors.o
++amdgpu-$(CONFIG_X86_PS5) += amdgpu_ps5_sensors.o amdgpu_ps5_reset.o
 +
  # add asic specific block
  amdgpu-$(CONFIG_DRM_AMDGPU_CIK)+= cik.o cik_ih.o \
