@@ -25361,7 +25361,7 @@ index 174580c1281a..87d0ec62b3d1 100644
  obj-$(CONFIG_USB_XHCI_PCI_RENESAS)	+= xhci-pci-renesas.o
  obj-$(CONFIG_USB_XHCI_PLATFORM) += xhci-plat-hcd.o
 diff --git a/drivers/usb/host/xhci-pci.c b/drivers/usb/host/xhci-pci.c
-index a8889081ae82..c65e059f6fc3 100644
+index a8889081ae82..5fbf7f22f413 100644
 --- a/drivers/usb/host/xhci-pci.c
 +++ b/drivers/usb/host/xhci-pci.c
 @@ -19,6 +19,7 @@
@@ -25417,9 +25417,9 @@ index a8889081ae82..c65e059f6fc3 100644
  	pm_runtime_put_noidle(&dev->dev);
  
 -	if (pci_choose_state(dev, PMSG_SUSPEND) == PCI_D0)
-+	/* The PS5 Salina controller does not return from runtime D3 */
++	/* A controller kept out of D3 cannot wake from runtime suspend */
 +	if (pci_choose_state(dev, PMSG_SUSPEND) == PCI_D0 ||
-+	    (xhci->quirks & XHCI_PS5_SALINA_PHY))
++	    (dev->dev_flags & PCI_DEV_FLAGS_NO_D3))
  		pm_runtime_get(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_allow(&dev->dev);
@@ -25436,7 +25436,7 @@ index a8889081ae82..c65e059f6fc3 100644
  
 -	if (pci_choose_state(dev, PMSG_SUSPEND) == PCI_D0)
 +	if (pci_choose_state(dev, PMSG_SUSPEND) == PCI_D0 ||
-+	    (xhci->quirks & XHCI_PS5_SALINA_PHY))
++	    (dev->dev_flags & PCI_DEV_FLAGS_NO_D3))
  		pm_runtime_put(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_forbid(&dev->dev);
