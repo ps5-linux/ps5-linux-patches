@@ -6412,7 +6412,7 @@ index 7e484adb4120..196a60bb48f8 100644
  	new_crtc_state->freesync_vrr_info_changed |=
  		(memcmp(&new_crtc_state->vrr_infopacket,
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
-index 74a8735168aa..1aa4e142f9b0 100644
+index 74a8735168aa..984e5e3e34e6 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
 +++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_irq.c
 @@ -46,6 +46,11 @@
@@ -6427,7 +6427,42 @@ index 74a8735168aa..1aa4e142f9b0 100644
  /**
   * DOC: overview
   *
-@@ -978,6 +983,13 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
+@@ -507,6 +512,24 @@ void amdgpu_dm_irq_fini(struct amdgpu_device *adev)
+ }
+ EXPORT_IF_KUNIT(amdgpu_dm_irq_fini);
+ 
++/*
++ * True if a link owns @src as its HPD or HPD RX source. The unused slots of
++ * the DC interrupt table hold dummy handlers that assert when touched, and a
++ * source no link owns gets no handler and is never enabled.
++ */
++static bool dm_hpd_source_has_link(const struct dc *dc, enum dc_irq_source src)
++{
++	int i;
++
++	for (i = 0; i < dc->link_count; i++) {
++		if (dc->links[i]->irq_source_hpd == src ||
++		    dc->links[i]->irq_source_hpd_rx == src)
++			return true;
++	}
++
++	return false;
++}
++
+ void amdgpu_dm_irq_suspend(struct amdgpu_device *adev)
+ {
+ 	struct drm_device *dev = adev_to_drm(adev);
+@@ -530,6 +553,9 @@ void amdgpu_dm_irq_suspend(struct amdgpu_device *adev)
+ 	 * in-flight ISR will be flushed below.
+ 	 */
+ 	for (src = DC_IRQ_SOURCE_HPD1; src <= DC_IRQ_SOURCE_HPD6RX; src++) {
++		if (adev->dm.dc && !dm_hpd_source_has_link(adev->dm.dc, src))
++			continue;
++
+ 		hnd_list_l = &adev->dm.irq_handler_list_low_tab[src];
+ 		amdgpu_dm_irq_set(adev, src, false);
+ 
+@@ -978,6 +1004,13 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
  
  	/* First, clear all hpd and hpdrx interrupts */
  	for (i = DC_IRQ_SOURCE_HPD1; i <= DC_IRQ_SOURCE_HPD6RX; i++) {
@@ -6441,7 +6476,7 @@ index 74a8735168aa..1aa4e142f9b0 100644
  		if (!amdgpu_dm_irq_set(adev, i, false))
  			drm_err(dev, "Failed to clear hpd(rx) source=%d on init\n",
  				i);
-@@ -995,6 +1007,10 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
+@@ -995,6 +1028,10 @@ void amdgpu_dm_hpd_init(struct amdgpu_device *adev)
  		dc_link = amdgpu_dm_connector->dc_link;
  		if (!dc_link)
  			continue;
@@ -6452,7 +6487,7 @@ index 74a8735168aa..1aa4e142f9b0 100644
  
  		/*
  		 * Analog connectors may be hot-plugged unlike other connector
-@@ -1065,6 +1081,10 @@ void amdgpu_dm_hpd_fini(struct amdgpu_device *adev)
+@@ -1065,6 +1102,10 @@ void amdgpu_dm_hpd_fini(struct amdgpu_device *adev)
  
  		amdgpu_dm_connector = to_amdgpu_dm_connector(connector);
  		dc_link = amdgpu_dm_connector->dc_link;
@@ -6463,7 +6498,7 @@ index 74a8735168aa..1aa4e142f9b0 100644
  
  		if (dc_link->irq_source_hpd != DC_IRQ_SOURCE_INVALID) {
  			irq_type = dc_link->irq_source_hpd - DC_IRQ_SOURCE_HPD1;
-@@ -1445,10 +1465,339 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
+@@ -1445,10 +1486,339 @@ STATIC_IFN_KUNIT void handle_hpd_irq_helper(struct amdgpu_dm_connector *aconnect
  }
  EXPORT_IF_KUNIT(handle_hpd_irq_helper);
  
@@ -6803,7 +6838,7 @@ index 74a8735168aa..1aa4e142f9b0 100644
  	handle_hpd_irq_helper(aconnector, DETECT_REASON_HPD);
  
  }
-@@ -1491,6 +1840,10 @@ STATIC_IFN_KUNIT void handle_hpd_rx_irq(void *param)
+@@ -1491,6 +1861,10 @@ STATIC_IFN_KUNIT void handle_hpd_rx_irq(void *param)
  	struct hpd_rx_irq_offload_work_queue *offload_wq = &adev->dm.hpd_rx_offload_wq[idx];
  	struct dc *dc = aconnector->dc_link->ctx->dc;
  
@@ -6814,7 +6849,7 @@ index 74a8735168aa..1aa4e142f9b0 100644
  	memset(&hpd_irq_data, 0, sizeof(hpd_irq_data));
  
  	if (adev->dm.disable_hpd_irq)
-@@ -1739,6 +2092,10 @@ int amdgpu_dm_register_hpd_handlers(struct amdgpu_device *adev)
+@@ -1739,6 +2113,10 @@ int amdgpu_dm_register_hpd_handlers(struct amdgpu_device *adev)
  
  		aconnector = to_amdgpu_dm_connector(connector);
  		dc_link = aconnector->dc_link;
