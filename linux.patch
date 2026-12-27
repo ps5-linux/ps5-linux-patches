@@ -1,5 +1,5 @@
 diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
-index 15fd9ec5ecac..a698cc29111c 100644
+index 657107f97a20..d9aeed8d5d3c 100644
 --- a/arch/x86/Kconfig
 +++ b/arch/x86/Kconfig
 @@ -604,6 +604,18 @@ config X86_NUMACHIP
@@ -113,10 +113,10 @@ index dafbf581c515..791687363cbf 100644
  };
  
 diff --git a/arch/x86/kernel/cpu/amd.c b/arch/x86/kernel/cpu/amd.c
-index 40463bad1078..4c6ebc8133a9 100644
+index 0ad06dcc0735..0128c9eb2668 100644
 --- a/arch/x86/kernel/cpu/amd.c
 +++ b/arch/x86/kernel/cpu/amd.c
-@@ -1172,6 +1172,16 @@ static void init_amd(struct cpuinfo_x86 *c)
+@@ -1177,6 +1177,16 @@ static void init_amd(struct cpuinfo_x86 *c)
  	/* AMD CPUs don't need fencing after x2APIC/TSC_DEADLINE MSR writes. */
  	clear_cpu_cap(c, X86_FEATURE_APIC_MSRS_FENCE);
  
@@ -166,10 +166,10 @@ index 0b991035f127..5bfa788fe954 100644
  		return true;
  
 diff --git a/arch/x86/kvm/x86.c b/arch/x86/kvm/x86.c
-index aad065d035fb..314e356fcd2a 100644
+index 56a19a7260d3..e91f07f7177e 100644
 --- a/arch/x86/kvm/x86.c
 +++ b/arch/x86/kvm/x86.c
-@@ -6915,6 +6915,9 @@ static void kvm_setup_efer_caps(void)
+@@ -6927,6 +6927,9 @@ static void kvm_setup_efer_caps(void)
  {
  	/* Enable syscall by default because its emulated by KVM */
  	kvm_caps.supported_efer_bits = (u64)EFER_SCE;
@@ -484,7 +484,7 @@ index 000000000000..03ebeb2a37e0
 +	pr_info("PS5: APU USB/HDMI audio D3 %s\n", allow ? "allowed" : "disabled");
 +}
 diff --git a/block/partitions/efi.c b/block/partitions/efi.c
-index 9865d59093fa..5ffe7fefeae6 100644
+index b31227a13db0..17f2a9b17626 100644
 --- a/block/partitions/efi.c
 +++ b/block/partitions/efi.c
 @@ -90,6 +90,9 @@
@@ -525,7 +525,7 @@ index 9865d59093fa..5ffe7fefeae6 100644
  
  	return GPT_MBR_PROTECTIVE;
  invalid:
-@@ -599,6 +614,11 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+@@ -600,6 +615,11 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
  		if (!legacymbr)
  			goto fail;
  
@@ -537,7 +537,7 @@ index 9865d59093fa..5ffe7fefeae6 100644
  		read_lba(state, 0, (u8 *)legacymbr, sizeof(*legacymbr));
  		good_pmbr = is_pmbr_valid(legacymbr, total_sectors);
  		kfree(legacymbr);
-@@ -611,6 +631,12 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
+@@ -612,6 +632,12 @@ static int find_valid_gpt(struct parsed_partitions *state, gpt_header **gpt,
  						"protective" : "hybrid");
  	}
  
@@ -599,7 +599,7 @@ index ed2162a97bd2..2d3777adebfa 100644
  		pr_err("SCI (ACPI GSI %d) not registered\n", gsi);
  		return AE_OK;
 diff --git a/drivers/ata/Kconfig b/drivers/ata/Kconfig
-index 28ca856ecc75..d9ae99b2b8e1 100644
+index 8ef9398b704f..2df414017e17 100644
 --- a/drivers/ata/Kconfig
 +++ b/drivers/ata/Kconfig
 @@ -298,6 +298,18 @@ config AHCI_QORIQ
@@ -622,10 +622,10 @@ index 28ca856ecc75..d9ae99b2b8e1 100644
  	tristate "Freescale 3.0Gbps SATA support"
  	depends on FSL_SOC || COMPILE_TEST
 diff --git a/drivers/ata/Makefile b/drivers/ata/Makefile
-index b96025abd45e..654ccbee2943 100644
+index 55b89c09dd74..ba5ea48ab944 100644
 --- a/drivers/ata/Makefile
 +++ b/drivers/ata/Makefile
-@@ -29,6 +29,8 @@ obj-$(CONFIG_AHCI_ST)		+= ahci_st.o libahci.o libahci_platform.o
+@@ -28,6 +28,8 @@ obj-$(CONFIG_AHCI_ST)		+= ahci_st.o libahci.o libahci_platform.o
  obj-$(CONFIG_AHCI_TEGRA)	+= ahci_tegra.o libahci.o libahci_platform.o
  obj-$(CONFIG_AHCI_XGENE)	+= ahci_xgene.o libahci.o libahci_platform.o
  obj-$(CONFIG_AHCI_QORIQ)	+= ahci_qoriq.o libahci.o libahci_platform.o
@@ -1242,10 +1242,10 @@ index 000000000000..39cc76f39e06
 +int salina_sata_phy_init(struct salina_sata_phy *p);
 +
 +#endif
-diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
-index dc7191bf4234..66413be19174 100644
---- a/drivers/bluetooth/btusb.c
-+++ b/drivers/bluetooth/btusb.c
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
+index 2cc28d4af2db..b3ce8cfd049d 100644
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
 @@ -15,10 +15,12 @@
  #include <linux/iopoll.h>
  #include <linux/of_device.h>
@@ -1259,10 +1259,10 @@ index dc7191bf4234..66413be19174 100644
  
  #include <net/bluetooth/bluetooth.h>
  #include <net/bluetooth/hci_core.h>
-@@ -69,6 +71,12 @@ static struct usb_driver btusb_driver;
+@@ -68,6 +70,12 @@ static struct usb_driver btusb_driver;
+ #define BTUSB_INTEL_NO_WBS_SUPPORT	BIT(26)
  #define BTUSB_ACTIONS_SEMI		BIT(27)
  #define BTUSB_BARROT			BIT(28)
- #define BTUSB_BROKEN_EXT_SCAN		BIT(29)
 +#define BTUSB_BROKEN_LE_DEFAULT_PHY	BIT(30)
 +#define BTUSB_NO_AUTOSUSPEND		BIT(31)
 +#define BTUSB_IFNUM_0			BIT(32)
@@ -1272,7 +1272,7 @@ index dc7191bf4234..66413be19174 100644
  
  static const struct usb_device_id btusb_table[] = {
  	/*
-@@ -183,6 +191,13 @@ static const struct usb_device_id btusb_table[] = {
+@@ -182,6 +190,13 @@ static const struct usb_device_id btusb_table[] = {
  	{ USB_DEVICE(0x8087, 0x0a5a),
  	  .driver_info = BTUSB_INTEL_BOOT | BTUSB_BROKEN_ISOC },
  
@@ -1286,7 +1286,7 @@ index dc7191bf4234..66413be19174 100644
  	{ }	/* Terminating entry */
  };
  
-@@ -485,6 +500,10 @@ static const struct usb_device_id quirks_table[] = {
+@@ -484,6 +499,10 @@ static const struct usb_device_id quirks_table[] = {
  	{ USB_DEVICE(0x1286, 0x2044), .driver_info = BTUSB_MARVELL },
  	{ USB_DEVICE(0x1286, 0x2046), .driver_info = BTUSB_MARVELL },
  	{ USB_DEVICE(0x1286, 0x204e), .driver_info = BTUSB_MARVELL },
@@ -1297,7 +1297,7 @@ index dc7191bf4234..66413be19174 100644
  
  	/*
  	 * NXP IW610 BT interfaces (Marvell-lineage silicon, same quirk as
-@@ -645,6 +664,12 @@ static const struct usb_device_id quirks_table[] = {
+@@ -640,6 +659,12 @@ static const struct usb_device_id quirks_table[] = {
  	  .driver_info = BTUSB_REALTEK },
  
  	/* MediaTek Bluetooth devices */
@@ -1310,7 +1310,7 @@ index dc7191bf4234..66413be19174 100644
  	{ USB_VENDOR_AND_INTERFACE_INFO(0x0e8d, 0xe0, 0x01, 0x01),
  	  .driver_info = BTUSB_MEDIATEK |
  			 BTUSB_WIDEBAND_SPEECH },
-@@ -1000,6 +1025,7 @@ struct btqca_data {
+@@ -997,6 +1022,7 @@ struct btqca_data {
  #define BTUSB_HW_SSR_ACTIVE	17
  #define BTUSB_WAKEUP_BROKEN	18
  #define BTUSB_RESET		19
@@ -1318,7 +1318,7 @@ index dc7191bf4234..66413be19174 100644
  
  struct btusb_data {
  	struct hci_dev       *hdev;
-@@ -1037,6 +1063,7 @@ struct btusb_data {
+@@ -1034,6 +1060,7 @@ struct btusb_data {
  
  	struct usb_endpoint_descriptor *intr_ep;
  	struct usb_endpoint_descriptor *bulk_tx_ep;
@@ -1326,7 +1326,7 @@ index dc7191bf4234..66413be19174 100644
  	struct usb_endpoint_descriptor *bulk_rx_ep;
  	struct usb_endpoint_descriptor *isoc_tx_ep;
  	struct usb_endpoint_descriptor *isoc_rx_ep;
-@@ -1056,6 +1083,26 @@ struct btusb_data {
+@@ -1053,6 +1080,26 @@ struct btusb_data {
  	const struct usb_device_id *match_id;
  
  	int (*recv_event)(struct hci_dev *hdev, struct sk_buff *skb);
@@ -1353,8 +1353,8 @@ index dc7191bf4234..66413be19174 100644
  	int (*recv_acl)(struct hci_dev *hdev, struct sk_buff *skb);
  	int (*recv_bulk)(struct btusb_data *data, void *buffer, int count);
  
-@@ -1291,6 +1338,119 @@ static int btusb_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
- 	return data->recv_event(hdev, skb);
+@@ -1293,6 +1340,119 @@ static int btusb_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
+ 	return err;
  }
  
 +/* PS5 IW620: extended LE connects never complete and LL privacy hides bonded devices. */
@@ -1473,7 +1473,7 @@ index dc7191bf4234..66413be19174 100644
  static int btusb_recv_intr(struct btusb_data *data, void *buffer, int count)
  {
  	struct sk_buff *skb;
-@@ -3035,7 +3195,8 @@ static int btusb_mtk_setup(struct hci_dev *hdev)
+@@ -3037,7 +3197,8 @@ static int btusb_mtk_setup(struct hci_dev *hdev)
  	btmtk_data->reset_sync = btusb_mtk_reset;
  
  	/* Claim ISO data interface and endpoint */
@@ -1483,7 +1483,7 @@ index dc7191bf4234..66413be19174 100644
  		btmtk_data->isopkt_intf = usb_ifnum_to_if(data->udev, MTK_ISO_IFNUM);
  		btusb_mtk_claim_iso_intf(data);
  	}
-@@ -4183,6 +4344,848 @@ static struct hci_drv btusb_hci_drv = {
+@@ -4185,6 +4346,848 @@ static struct hci_drv btusb_hci_drv = {
  	.specific_handlers	= btusb_hci_drv_specific_handlers,
  };
  
@@ -2332,7 +2332,7 @@ index dc7191bf4234..66413be19174 100644
  static int btusb_probe(struct usb_interface *intf,
  		       const struct usb_device_id *id)
  {
-@@ -4209,6 +5212,39 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4211,6 +5214,39 @@ static int btusb_probe(struct usb_interface *intf,
  			id = match;
  	}
  
@@ -2372,7 +2372,7 @@ index dc7191bf4234..66413be19174 100644
  	if (id->driver_info & BTUSB_IGNORE)
  		return -ENODEV;
  
-@@ -4233,6 +5269,21 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4235,6 +5271,21 @@ static int btusb_probe(struct usb_interface *intf,
  	if (err)
  		goto err_free_data;
  
@@ -2394,7 +2394,7 @@ index dc7191bf4234..66413be19174 100644
  	if (id->driver_info & BTUSB_AMP) {
  		data->cmdreq_type = USB_TYPE_CLASS | 0x01;
  		data->cmdreq = 0x2b;
-@@ -4395,6 +5446,19 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4397,6 +5448,19 @@ static int btusb_probe(struct usb_interface *intf,
  		data->suspend = btmtk_usb_suspend;
  		data->resume = btmtk_usb_resume;
  		data->disconnect = btusb_mtk_disconnect;
@@ -2414,7 +2414,7 @@ index dc7191bf4234..66413be19174 100644
  	}
  
  	if (id->driver_info & BTUSB_SWAVE) {
-@@ -4490,6 +5554,26 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4492,6 +5556,26 @@ static int btusb_probe(struct usb_interface *intf,
  	if (id->driver_info & BTUSB_INVALID_LE_STATES)
  		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_LE_STATES);
  
@@ -2438,10 +2438,10 @@ index dc7191bf4234..66413be19174 100644
 +				 ps5_iw620_linkkey ? " link key re-request" : "");
 +	}
 +
- 	if (id->driver_info & BTUSB_BROKEN_EXT_SCAN)
- 		hci_set_quirk(hdev, HCI_QUIRK_BROKEN_EXT_SCAN);
- 
-@@ -4549,7 +5633,7 @@ static int btusb_probe(struct usb_interface *intf,
+ 	if (id->driver_info & BTUSB_DIGIANSWER) {
+ 		data->cmdreq_type = USB_TYPE_VENDOR;
+ 		hci_set_quirk(hdev, HCI_QUIRK_RESET_ON_CLOSE);
+@@ -4548,7 +5632,7 @@ static int btusb_probe(struct usb_interface *intf,
  			data->diag = NULL;
  	}
  
@@ -2450,7 +2450,7 @@ index dc7191bf4234..66413be19174 100644
  		usb_enable_autosuspend(data->udev);
  
  	data->poll_sync = enable_poll_sync;
-@@ -4558,6 +5642,9 @@ static int btusb_probe(struct usb_interface *intf,
+@@ -4557,6 +5641,9 @@ static int btusb_probe(struct usb_interface *intf,
  	if (err < 0)
  		goto err_release_siblings;
  
@@ -2459,8 +2459,8 @@ index dc7191bf4234..66413be19174 100644
 +
  	usb_set_intfdata(intf, data);
  
- 	debugfs_create_file("force_poll_sync", 0644, hdev->debugfs, data,
-@@ -4614,7 +5701,9 @@ static void btusb_disconnect(struct usb_interface *intf)
+ 	data->force_poll_sync_dentry =
+@@ -4617,7 +5704,9 @@ static void btusb_disconnect(struct usb_interface *intf)
  	if (data->disconnect)
  		data->disconnect(hdev);
  
@@ -2470,7 +2470,7 @@ index dc7191bf4234..66413be19174 100644
  
  	if (data->oob_wake_irq) {
  		device_init_wakeup(&data->udev->dev, false);
-@@ -4674,6 +5763,16 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
+@@ -4677,6 +5766,16 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
  	     hci_conn_count(data->hdev) || hci_discovery_active(data->hdev)))
  		return -EBUSY;
  
@@ -2487,7 +2487,7 @@ index dc7191bf4234..66413be19174 100644
  	if (data->suspend_count++)
  		return 0;
  
-@@ -4717,6 +5816,18 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
+@@ -4720,6 +5819,18 @@ static int btusb_suspend(struct usb_interface *intf, pm_message_t message)
  		}
  	}
  
@@ -2506,7 +2506,7 @@ index dc7191bf4234..66413be19174 100644
  	return 0;
  }
  
-@@ -4816,6 +5927,25 @@ static int btusb_resume(struct usb_interface *intf)
+@@ -4819,6 +5930,25 @@ static int btusb_resume(struct usb_interface *intf)
  	return err;
  }
  
@@ -2532,7 +2532,7 @@ index dc7191bf4234..66413be19174 100644
  #ifdef CONFIG_DEV_COREDUMP
  static void btusb_coredump(struct device *dev)
  {
-@@ -4833,6 +5963,7 @@ static struct usb_driver btusb_driver = {
+@@ -4836,6 +5966,7 @@ static struct usb_driver btusb_driver = {
  	.disconnect	= btusb_disconnect,
  	.suspend	= pm_ptr(btusb_suspend),
  	.resume		= pm_ptr(btusb_resume),
@@ -2581,7 +2581,7 @@ index a3f7dabd4955..77f616a11b1c 100644
   * dmi_name_in_serial - Check if string is in the DMI product serial information
   * @str: string to check for
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
-index a9c6f5d4a639..b097b2a24f04 100644
+index a63404adc2d8..24a52f8247dc 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 @@ -269,6 +269,11 @@ extern int amdgpu_ptl;
@@ -2596,7 +2596,7 @@ index a9c6f5d4a639..b097b2a24f04 100644
  #define AMDGPU_SG_THRESHOLD			(256*1024*1024)
  #define AMDGPU_WAIT_IDLE_TIMEOUT_IN_MS	        3000
  #define AMDGPU_MAX_USEC_TIMEOUT			100000	/* 100 ms */
-@@ -960,6 +965,41 @@ struct amdgpu_device {
+@@ -969,6 +974,41 @@ struct amdgpu_device {
  
  	struct amdgpu_uma_carveout_info uma_info;
  
@@ -2638,7 +2638,7 @@ index a9c6f5d4a639..b097b2a24f04 100644
  	/* KFD
  	 * Must be last --ends in a flexible-array member.
  	 */
-@@ -982,6 +1022,39 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
+@@ -991,6 +1031,39 @@ static inline uint32_t amdgpu_ip_version_full(const struct amdgpu_device *adev,
  	return adev->ip_versions[ip][inst];
  }
  
@@ -2679,16 +2679,15 @@ index a9c6f5d4a639..b097b2a24f04 100644
  {
  	return container_of(ddev, struct amdgpu_device, ddev);
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
-index ca5860e493a6..61b8ae553352 100644
+index 6e5709e641c2..806e6bce302a 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_amdkfd.c
-@@ -751,10 +751,21 @@ int amdgpu_amdkfd_submit_ib(struct amdgpu_device *adev,
+@@ -751,9 +751,21 @@ int amdgpu_amdkfd_submit_ib(struct amdgpu_device *adev,
  void amdgpu_amdkfd_set_compute_idle(struct amdgpu_device *adev, bool idle)
  {
  	enum amd_powergating_state state = idle ? AMD_PG_STATE_GATE : AMD_PG_STATE_UNGATE;
--	if ((IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
--	    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) ||
--		(IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 12)) {
+-	if (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
+-	    ((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) {
 +	bool gfx1013 = (adev->pdev->device == 0x13FE ||
 +			adev->pdev->device == 0x13FB) &&
 +		amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 3);
@@ -2696,7 +2695,7 @@ index ca5860e493a6..61b8ae553352 100644
 +
 +	manage_gfxoff = (IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 11 &&
 +		((adev->mes.kiq_version & AMDGPU_MES_VERSION_MASK) <= 64)) ||
-+		(IP_VERSION_MAJ(amdgpu_ip_version(adev, GC_HWIP, 0)) == 12) || gfx1013;
++		gfx1013;
 +
 +	if (manage_gfxoff) {
  		pr_debug("GFXOFF is %s\n", idle ? "enabled" : "disabled");
@@ -2743,7 +2742,7 @@ index 08ed1eb69558..71d9e999fdc9 100644
  	if (amdgpu_read_platform_bios(adev)) {
  		dev_info(adev->dev, "Fetched VBIOS from platform\n");
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
-index 9269e780feb7..d36bcabe8021 100644
+index 948886fffb4a..b9d7f47b6ff7 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
 @@ -82,6 +82,13 @@
@@ -2760,7 +2759,7 @@ index 9269e780feb7..d36bcabe8021 100644
  #include <drm/task_barrier.h>
  #include <linux/pm_runtime.h>
  
-@@ -1855,6 +1862,26 @@ static int amdgpu_device_parse_gpu_info_fw(struct amdgpu_device *adev)
+@@ -1853,6 +1860,26 @@ static int amdgpu_device_parse_gpu_info_fw(struct amdgpu_device *adev)
  	case CHIP_CYAN_SKILLFISH:
  		if (adev->discovery.bin)
  			return 0;
@@ -2787,7 +2786,7 @@ index 9269e780feb7..d36bcabe8021 100644
  		chip_name = "cyan_skillfish";
  		break;
  	}
-@@ -3025,6 +3052,472 @@ static void amdgpu_device_delay_enable_gfx_off(struct work_struct *work)
+@@ -3029,6 +3056,472 @@ static void amdgpu_device_delay_enable_gfx_off(struct work_struct *work)
  		adev->gfx.gfx_off_state = true;
  }
  
@@ -3260,7 +3259,7 @@ index 9269e780feb7..d36bcabe8021 100644
  /**
   * amdgpu_device_ip_suspend_phase1 - run suspend for hardware IPs (phase 1)
   *
-@@ -3154,6 +3647,13 @@ static int amdgpu_device_ip_suspend_phase2(struct amdgpu_device *adev)
+@@ -3158,6 +3651,13 @@ static int amdgpu_device_ip_suspend_phase2(struct amdgpu_device *adev)
  		    adev->ip_blocks[i].version->type == AMD_IP_BLOCK_TYPE_PSP)
  			continue;
  
@@ -3274,7 +3273,7 @@ index 9269e780feb7..d36bcabe8021 100644
  		r = amdgpu_ip_block_suspend(&adev->ip_blocks[i]);
  		if (r)
  			goto unwind;
-@@ -3722,6 +4222,18 @@ static int amdgpu_device_sys_interface_init(struct amdgpu_device *adev)
+@@ -3726,6 +4226,18 @@ static int amdgpu_device_sys_interface_init(struct amdgpu_device *adev)
  	amdgpu_uma_sysfs_init(adev);
  	amdgpu_ptl_sysfs_init(adev);
  
@@ -3293,7 +3292,7 @@ index 9269e780feb7..d36bcabe8021 100644
  	return r;
  }
  
-@@ -3742,6 +4254,12 @@ static void amdgpu_device_sys_interface_fini(struct amdgpu_device *adev)
+@@ -3746,6 +4258,12 @@ static void amdgpu_device_sys_interface_fini(struct amdgpu_device *adev)
  	amdgpu_xcp_sysfs_fini(adev);
  	amdgpu_uma_sysfs_fini(adev);
  	amdgpu_ptl_sysfs_fini(adev);
@@ -3306,7 +3305,7 @@ index 9269e780feb7..d36bcabe8021 100644
  }
  
  static bool
-@@ -3848,6 +4366,9 @@ int amdgpu_device_init(struct amdgpu_device *adev,
+@@ -3852,6 +4370,9 @@ int amdgpu_device_init(struct amdgpu_device *adev,
  		return r;
  
  	spin_lock_init(&adev->mmio_idx_lock);
@@ -3316,7 +3315,7 @@ index 9269e780feb7..d36bcabe8021 100644
  	spin_lock_init(&adev->mm_stats.lock);
  	spin_lock_init(&adev->virt.rlcg_reg_lock);
  	spin_lock_init(&adev->wb.lock);
-@@ -3955,6 +4476,7 @@ int amdgpu_device_init(struct amdgpu_device *adev,
+@@ -3959,6 +4480,7 @@ int amdgpu_device_init(struct amdgpu_device *adev,
  	amdgpu_device_check_iommu_direct_map(adev);
  
  	/* early init functions */
@@ -3324,7 +3323,7 @@ index 9269e780feb7..d36bcabe8021 100644
  	r = amdgpu_device_ip_early_init(adev);
  	if (r)
  		return r;
-@@ -4539,6 +5061,9 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
+@@ -4546,6 +5068,9 @@ int amdgpu_device_suspend(struct drm_device *dev, bool notify_clients)
  
  	adev->in_suspend = true;
  
@@ -3334,7 +3333,7 @@ index 9269e780feb7..d36bcabe8021 100644
  	if (amdgpu_sriov_vf(adev)) {
  		if (!adev->in_runpm)
  			amdgpu_amdkfd_suspend_process(adev);
-@@ -4694,6 +5219,10 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
+@@ -4701,6 +5226,10 @@ int amdgpu_device_resume(struct drm_device *dev, bool notify_clients)
  	if (adev->in_s0ix)
  		amdgpu_dpm_gfx_state_change(adev, sGpuChangeState_D0Entry);
  
@@ -3346,10 +3345,10 @@ index 9269e780feb7..d36bcabe8021 100644
  	if (amdgpu_device_need_post(adev)) {
  		r = amdgpu_device_asic_init(adev);
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c
-index 7ab2ad2c5ba9..cd16717fdc9e 100644
+index 6d9a3e3b3546..0d09205fb106 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_discovery.c
-@@ -2571,6 +2571,26 @@ static int amdgpu_discovery_set_psp_ip_blocks(struct amdgpu_device *adev)
+@@ -2607,6 +2607,26 @@ static int amdgpu_discovery_set_psp_ip_blocks(struct amdgpu_device *adev)
  	return 0;
  }
  
@@ -3376,7 +3375,7 @@ index 7ab2ad2c5ba9..cd16717fdc9e 100644
  static int amdgpu_discovery_set_smu_ip_blocks(struct amdgpu_device *adev)
  {
  	switch (amdgpu_ip_version(adev, MP1_HWIP, 0)) {
-@@ -2597,6 +2617,10 @@ static int amdgpu_discovery_set_smu_ip_blocks(struct amdgpu_device *adev)
+@@ -2633,6 +2653,10 @@ static int amdgpu_discovery_set_smu_ip_blocks(struct amdgpu_device *adev)
  	case IP_VERSION(11, 0, 8):
  		if (adev->apu_flags & AMD_APU_IS_CYAN_SKILLFISH2)
  			amdgpu_device_ip_block_add(adev, &smu_v11_0_ip_block);
@@ -3387,7 +3386,7 @@ index 7ab2ad2c5ba9..cd16717fdc9e 100644
  		break;
  	case IP_VERSION(12, 0, 0):
  	case IP_VERSION(12, 0, 1):
-@@ -2909,6 +2933,10 @@ static int amdgpu_discovery_set_mm_ip_blocks(struct amdgpu_device *adev)
+@@ -2945,6 +2969,10 @@ static int amdgpu_discovery_set_mm_ip_blocks(struct amdgpu_device *adev)
  				amdgpu_device_ip_block_add(adev, &jpeg_v2_0_ip_block);
  			break;
  		case IP_VERSION(2, 0, 3):
@@ -3398,7 +3397,7 @@ index 7ab2ad2c5ba9..cd16717fdc9e 100644
  			break;
  		case IP_VERSION(2, 5, 0):
  			amdgpu_device_ip_block_add(adev, &vcn_v2_5_ip_block);
-@@ -3321,6 +3349,10 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
+@@ -3357,6 +3385,10 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
  			adev->ip_versions[SMUIO_HWIP][0] = IP_VERSION(11, 0, 8);
  			adev->ip_versions[GC_HWIP][0] = IP_VERSION(10, 1, 3);
  			adev->ip_versions[UVD_HWIP][0] = IP_VERSION(2, 0, 3);
@@ -3409,7 +3408,7 @@ index 7ab2ad2c5ba9..cd16717fdc9e 100644
  		}
  		break;
  	default:
-@@ -3703,7 +3735,7 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
+@@ -3739,7 +3771,7 @@ int amdgpu_discovery_set_ip_blocks(struct amdgpu_device *adev)
  
  	if ((adev->firmware.load_type == AMDGPU_FW_LOAD_DIRECT &&
  	     !amdgpu_sriov_vf(adev) &&
@@ -3419,7 +3418,7 @@ index 7ab2ad2c5ba9..cd16717fdc9e 100644
  	     amdgpu_dpm == 1)) {
  		r = amdgpu_discovery_set_smu_ip_blocks(adev);
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
-index d9d794a7db96..0b7b266e25ed 100644
+index a5b9451ecaec..44f42006e484 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
 @@ -40,6 +40,10 @@
@@ -4849,7 +4848,7 @@ index 1ca0e7f65442..070a478a10a8 100644
  }
  
 diff --git a/drivers/gpu/drm/amd/amdgpu/vcn_v2_0.c b/drivers/gpu/drm/amd/amdgpu/vcn_v2_0.c
-index 0442bfcfd384..d9634611eed5 100644
+index a8bead3124cc..460784b03ee1 100644
 --- a/drivers/gpu/drm/amd/amdgpu/vcn_v2_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/vcn_v2_0.c
 @@ -90,6 +90,20 @@ static const struct amdgpu_hwip_reg_entry vcn_reg_list_2_0[] = {
@@ -4903,8 +4902,8 @@ index 0442bfcfd384..d9634611eed5 100644
 +
  	r = amdgpu_ring_test_helper(ring);
  	if (r)
- 		return r;
-@@ -1013,7 +1033,27 @@ static int vcn_v2_0_start(struct amdgpu_vcn_inst *vinst)
+ 		goto error;
+@@ -1017,7 +1037,27 @@ static int vcn_v2_0_start(struct amdgpu_vcn_inst *vinst)
  	if (adev->pg_flags & AMD_PG_SUPPORT_VCN_DPG)
  		return vcn_v2_0_start_dpg_mode(vinst, adev->vcn.inst->indirect_sram);
  
@@ -4933,7 +4932,7 @@ index 0442bfcfd384..d9634611eed5 100644
  
  	/* set uvd status busy */
  	tmp = RREG32_SOC15(UVD, 0, mmUVD_STATUS) | UVD_STATUS__UVD_BUSY;
-@@ -1096,6 +1136,13 @@ static int vcn_v2_0_start(struct amdgpu_vcn_inst *vinst)
+@@ -1100,6 +1140,13 @@ static int vcn_v2_0_start(struct amdgpu_vcn_inst *vinst)
  				break;
  			mdelay(10);
  		}
@@ -4947,7 +4946,7 @@ index 0442bfcfd384..d9634611eed5 100644
  		r = 0;
  		if (status & 2)
  			break;
-@@ -1228,6 +1275,8 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
+@@ -1232,6 +1279,8 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
  
  	/* wait for uvd idle */
  	r = SOC15_WAIT_ON_RREG(VCN, 0, mmUVD_STATUS, UVD_STATUS__IDLE, 0x7);
@@ -4956,7 +4955,7 @@ index 0442bfcfd384..d9634611eed5 100644
  	if (r)
  		return r;
  
-@@ -1236,6 +1285,8 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
+@@ -1240,6 +1289,8 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
  		UVD_LMI_STATUS__WRITE_CLEAN_MASK |
  		UVD_LMI_STATUS__WRITE_CLEAN_RAW_MASK;
  	r = SOC15_WAIT_ON_RREG(VCN, 0, mmUVD_LMI_STATUS, tmp, tmp);
@@ -4965,7 +4964,7 @@ index 0442bfcfd384..d9634611eed5 100644
  	if (r)
  		return r;
  
-@@ -1272,6 +1323,15 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
+@@ -1276,6 +1327,15 @@ static int vcn_v2_0_stop(struct amdgpu_vcn_inst *vinst)
  	/* clear status */
  	WREG32_SOC15(VCN, 0, mmUVD_STATUS, 0);
  
@@ -4982,7 +4981,7 @@ index 0442bfcfd384..d9634611eed5 100644
  	vcn_v2_0_enable_static_power_gating(vinst);
  
 diff --git a/drivers/gpu/drm/amd/amdkfd/kfd_device_queue_manager.c b/drivers/gpu/drm/amd/amdkfd/kfd_device_queue_manager.c
-index 4594824985e1..63ed43f739bb 100644
+index dd2c8ac7cb9c..7b10ba4d1f2b 100644
 --- a/drivers/gpu/drm/amd/amdkfd/kfd_device_queue_manager.c
 +++ b/drivers/gpu/drm/amd/amdkfd/kfd_device_queue_manager.c
 @@ -516,6 +516,12 @@ static void increment_queue_count(struct device_queue_manager *dqm,
@@ -5011,7 +5010,7 @@ index 4594824985e1..63ed43f739bb 100644
  	if (q->properties.is_gws) {
  		dqm->gws_queue_count--;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
-index 47a0ff2ed035..836296d306a5 100644
+index 9c8a4fc58aa4..106dc56125d6 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
 +++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.c
 @@ -87,6 +87,13 @@
@@ -5193,7 +5192,7 @@ index 47a0ff2ed035..836296d306a5 100644
  	kfree(aencoder);
  	kfree(aconnector);
  
-@@ -5024,6 +5105,109 @@ STATIC_IFN_KUNIT void dm_enable_per_frame_crtc_master_sync(struct dc_state *cont
+@@ -5144,6 +5225,109 @@ STATIC_IFN_KUNIT void dm_enable_per_frame_crtc_master_sync(struct dc_state *cont
  }
  EXPORT_IF_KUNIT(dm_enable_per_frame_crtc_master_sync);
  
@@ -5303,7 +5302,7 @@ index 47a0ff2ed035..836296d306a5 100644
  /**
   * amdgpu_dm_atomic_commit_tail() - AMDgpu DM's commit tail implementation.
   * @state: The atomic state to commit
-@@ -5054,12 +5238,112 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -5174,12 +5358,112 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
  	drm_atomic_helper_update_legacy_modeset_state(dev, state);
  	drm_dp_mst_atomic_wait_for_dependencies(state);
  
@@ -5416,7 +5415,7 @@ index 47a0ff2ed035..836296d306a5 100644
  	amdgpu_dm_update_hdcp(state);
  
  	/* Handle connector state changes */
-@@ -5087,6 +5371,15 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -5207,6 +5491,15 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
  		dm_new_crtc_state = to_dm_crtc_state(new_crtc_state);
  		dm_old_crtc_state = to_dm_crtc_state(old_crtc_state);
  
@@ -5432,8 +5431,8 @@ index 47a0ff2ed035..836296d306a5 100644
  		scaling_changed = is_scaling_state_different(dm_new_con_state,
  							     dm_old_con_state);
  
-@@ -5118,6 +5411,12 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
- 				= amdgpu_dm_get_output_color_space(&dm_new_crtc_state->stream->timing, new_con_state);
+@@ -5242,6 +5535,12 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+ 								 dm_new_crtc_state->stream->signal);
  
  			stream_update.output_color_space = &dm_new_crtc_state->stream->output_color_space;
 +#ifdef CONFIG_X86_PS5
@@ -5445,7 +5444,7 @@ index 47a0ff2ed035..836296d306a5 100644
  		}
  
  		if (abm_changed) {
-@@ -5129,6 +5428,9 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
+@@ -5253,6 +5552,9 @@ static void amdgpu_dm_atomic_commit_tail(struct drm_atomic_commit *state)
  		if (hdr_changed) {
  			amdgpu_dm_fill_hdr_info_packet(new_con_state, &hdr_packet);
  			stream_update.hdr_static_metadata = &hdr_packet;
@@ -5455,7 +5454,7 @@ index 47a0ff2ed035..836296d306a5 100644
  		}
  
  		status = dc_stream_get_status(dm_new_crtc_state->stream);
-@@ -5409,6 +5711,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5539,6 +5841,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  	struct amdgpu_dm_connector *aconnector = NULL;
  	struct drm_connector_state *drm_new_conn_state = NULL, *drm_old_conn_state = NULL;
  	struct dm_connector_state *dm_new_conn_state = NULL, *dm_old_conn_state = NULL;
@@ -5463,7 +5462,7 @@ index 47a0ff2ed035..836296d306a5 100644
  
  	new_stream = NULL;
  
-@@ -5419,6 +5722,19 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5549,6 +5852,19 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  	if (connector)
  		aconnector = to_amdgpu_dm_connector(connector);
  
@@ -5483,7 +5482,7 @@ index 47a0ff2ed035..836296d306a5 100644
  	/* TODO This hack should go away */
  	if (connector && enable) {
  		/* Make sure fake sink is created in plug-in scenario */
-@@ -5457,6 +5773,30 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5587,6 +5903,30 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  			goto fail;
  		}
  
@@ -5514,7 +5513,7 @@ index 47a0ff2ed035..836296d306a5 100644
  		/*
  		 * TODO: Check VSDB bits to decide whether this should
  		 * be enabled or not.
-@@ -5480,12 +5820,12 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5610,12 +5950,12 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  		 * TODO: Refactor this function to allow this check to work
  		 * in all conditions.
  		 */
@@ -5529,7 +5528,7 @@ index 47a0ff2ed035..836296d306a5 100644
  		    dc_is_stream_unchanged(new_stream, dm_old_crtc_state->stream) &&
  		    dc_is_stream_scaling_unchanged(new_stream, dm_old_crtc_state->stream)) {
  			new_crtc_state->mode_changed = false;
-@@ -5521,7 +5861,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5651,7 +5991,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  		}
  
  		/* Now check if we should set freesync video mode */
@@ -5538,7 +5537,7 @@ index 47a0ff2ed035..836296d306a5 100644
  		    dc_is_stream_unchanged(new_stream, dm_old_crtc_state->stream) &&
  		    dc_is_stream_scaling_unchanged(new_stream, dm_old_crtc_state->stream) &&
  		    amdgpu_dm_is_timing_unchanged_for_freesync(new_crtc_state,
-@@ -5534,7 +5874,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
+@@ -5664,7 +6004,7 @@ static int dm_update_crtc_state(struct amdgpu_display_manager *dm,
  			amdgpu_dm_set_freesync_fixed_config(dm_new_crtc_state);
  
  			goto skip_modeset;
@@ -5548,7 +5547,7 @@ index 47a0ff2ed035..836296d306a5 100644
  						  aconnector)) {
  			struct drm_display_mode *high_mode;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
-index 45a69bf43971..d6ff16f7c604 100644
+index e50c1bc0cad1..cc64ddbf3922 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
 +++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
 @@ -78,6 +78,22 @@
@@ -5574,7 +5573,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  /* Encoder functions */
  
  static void amdgpu_dm_encoder_destroy(struct drm_encoder *encoder)
-@@ -810,6 +826,27 @@ amdgpu_dm_get_output_color_space(const struct dc_crtc_timing *dc_crtc_timing,
+@@ -813,6 +829,27 @@ amdgpu_dm_get_output_color_space(const struct dc_crtc_timing *dc_crtc_timing,
  		break;
  	}
  
@@ -5602,7 +5601,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	return color_space;
  }
  EXPORT_IF_KUNIT(amdgpu_dm_get_output_color_space);
-@@ -871,6 +908,134 @@ STATIC_IFN_KUNIT bool adjust_colour_depth_from_display_info(
+@@ -874,6 +911,134 @@ STATIC_IFN_KUNIT bool adjust_colour_depth_from_display_info(
  }
  EXPORT_IF_KUNIT(adjust_colour_depth_from_display_info);
  
@@ -5737,7 +5736,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
  	struct dc_stream_state *stream,
  	const struct drm_display_mode *mode_in,
-@@ -981,8 +1146,32 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
+@@ -985,9 +1150,33 @@ STATIC_IFN_KUNIT void fill_stream_properties_from_drm_display_mode(
  	if (is_hdmi_ep)
  		adjust_colour_depth_from_display_info(timing_out, info);
  
@@ -5759,7 +5758,8 @@ index 45a69bf43971..d6ff16f7c604 100644
 +	}
 +#endif
 +
- 	stream->output_color_space = amdgpu_dm_get_output_color_space(timing_out, connector_state);
+ 	stream->output_color_space = amdgpu_dm_get_output_color_space(timing_out, connector_state,
+ 								      stream->signal);
  	stream->content_type = get_output_content_type(connector_state);
 +
 +#ifdef CONFIG_X86_PS5
@@ -5770,7 +5770,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  }
  EXPORT_IF_KUNIT(fill_stream_properties_from_drm_display_mode);
  
-@@ -1735,6 +1924,15 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
+@@ -1740,6 +1929,15 @@ static bool amdgpu_dm_hide_secondary_tile_from_userspace(struct drm_connector *c
  	return true;
  }
  
@@ -5786,7 +5786,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  /**
   * amdgpu_dm_connector_detect() - Detect whether a DRM connector is connected to a display
   *
-@@ -1781,6 +1979,11 @@ amdgpu_dm_connector_detect(struct drm_connector *connector, bool force)
+@@ -1786,6 +1984,11 @@ amdgpu_dm_connector_detect(struct drm_connector *connector, bool force)
  	if (amdgpu_dm_hide_secondary_tile_from_userspace(connector))
  		return connector_status_disconnected;
  
@@ -5798,7 +5798,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	return (aconnector->dc_sink ? connector_status_connected :
  			connector_status_disconnected);
  }
-@@ -1921,6 +2124,9 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_destroy(struct drm_connector *connecto
+@@ -1926,6 +2129,9 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_destroy(struct drm_connector *connecto
  	struct amdgpu_device *adev = drm_to_adev(connector->dev);
  	struct amdgpu_display_manager *dm = &adev->dm;
  
@@ -5808,7 +5808,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	/*
  	 * Call only if mst_mgr was initialized before since it's not done
  	 * for all connector types.
-@@ -1968,8 +2174,12 @@ void amdgpu_dm_connector_funcs_reset(struct drm_connector *connector)
+@@ -1973,8 +2179,12 @@ void amdgpu_dm_connector_funcs_reset(struct drm_connector *connector)
  	if (!state)
  		return;
  
@@ -5822,7 +5822,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  
  	kfree(old_state);
  
-@@ -2005,6 +2215,11 @@ amdgpu_dm_connector_atomic_duplicate_state(struct drm_connector *connector)
+@@ -2010,6 +2220,11 @@ amdgpu_dm_connector_atomic_duplicate_state(struct drm_connector *connector)
  		return NULL;
  
  	__drm_atomic_helper_connector_duplicate_state(connector, &new_state->base);
@@ -5834,7 +5834,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  
  	new_state->freesync_capable = state->freesync_capable;
  	new_state->abm_level = state->abm_level;
-@@ -2018,6 +2233,15 @@ amdgpu_dm_connector_atomic_duplicate_state(struct drm_connector *connector)
+@@ -2023,6 +2238,15 @@ amdgpu_dm_connector_atomic_duplicate_state(struct drm_connector *connector)
  }
  EXPORT_IF_KUNIT(amdgpu_dm_connector_atomic_duplicate_state);
  
@@ -5850,7 +5850,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  STATIC_IFN_KUNIT int
  amdgpu_dm_connector_late_register(struct drm_connector *connector)
  {
-@@ -2094,7 +2318,7 @@ static const struct drm_connector_funcs amdgpu_dm_connector_funcs = {
+@@ -2099,7 +2323,7 @@ static const struct drm_connector_funcs amdgpu_dm_connector_funcs = {
  	.fill_modes = drm_helper_probe_single_connector_modes,
  	.destroy = amdgpu_dm_connector_destroy,
  	.atomic_duplicate_state = amdgpu_dm_connector_atomic_duplicate_state,
@@ -5859,7 +5859,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	.atomic_set_property = amdgpu_dm_connector_atomic_set_property,
  	.atomic_get_property = amdgpu_dm_connector_atomic_get_property,
  	.late_register = amdgpu_dm_connector_late_register,
-@@ -2384,6 +2608,12 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
+@@ -2389,6 +2613,12 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
  			encoding_mask |= BIT(PIXEL_ENCODING_YCBCR420);
  	}
  
@@ -5872,7 +5872,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	/*
  	 * Build the set of bit depths to try, high-to-low. Start from the
  	 * atomic-requested cap and clear anything the sink cannot do:
-@@ -2448,6 +2678,27 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
+@@ -2453,6 +2683,27 @@ amdgpu_dm_create_validate_stream_for_sink(struct drm_connector *connector,
  				return NULL;
  			}
  
@@ -5900,7 +5900,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  			dc_result = dc_validate_stream(adev->dm.dc, stream);
  
  			if (dc_result == DC_OK &&
-@@ -2497,6 +2748,13 @@ enum drm_mode_status amdgpu_dm_connector_mode_valid(struct drm_connector *connec
+@@ -2502,6 +2753,13 @@ enum drm_mode_status amdgpu_dm_connector_mode_valid(struct drm_connector *connec
  	 */
  	struct amdgpu_dm_connector *aconnector = to_amdgpu_dm_connector(connector);
  
@@ -5914,7 +5914,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	if ((mode->flags & DRM_MODE_FLAG_INTERLACE) ||
  			(mode->flags & DRM_MODE_FLAG_DBLSCAN))
  		return result;
-@@ -2598,6 +2856,28 @@ int amdgpu_dm_fill_hdr_info_packet(const struct drm_connector_state *state,
+@@ -2603,6 +2861,28 @@ int amdgpu_dm_fill_hdr_info_packet(const struct drm_connector_state *state,
  }
  EXPORT_IF_KUNIT(amdgpu_dm_fill_hdr_info_packet);
  
@@ -5943,7 +5943,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  static int
  amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
  				 struct drm_atomic_commit *state)
-@@ -2626,6 +2906,30 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
+@@ -2631,6 +2911,30 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
  	if (!crtc)
  		return 0;
  
@@ -5974,7 +5974,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	if (new_con_state->privacy_screen_sw_state != old_con_state->privacy_screen_sw_state) {
  		new_crtc_state = drm_atomic_get_crtc_state(state, crtc);
  		if (IS_ERR(new_crtc_state))
-@@ -2647,7 +2951,11 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
+@@ -2652,7 +2956,11 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
  		if (IS_ERR(new_crtc_state))
  			return PTR_ERR(new_crtc_state);
  
@@ -5987,7 +5987,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	}
  
  	if (!drm_connector_atomic_hdr_metadata_equal(old_con_state, new_con_state)) {
-@@ -2677,6 +2985,17 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
+@@ -2682,6 +2990,17 @@ amdgpu_dm_connector_atomic_check(struct drm_connector *conn,
  			!new_con_state->hdr_output_metadata;
  	}
  
@@ -6005,7 +6005,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	return 0;
  }
  
-@@ -3109,6 +3428,62 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_add_freesync_modes(struct drm_connecto
+@@ -3114,6 +3433,62 @@ STATIC_IFN_KUNIT void amdgpu_dm_connector_add_freesync_modes(struct drm_connecto
  }
  EXPORT_IF_KUNIT(amdgpu_dm_connector_add_freesync_modes);
  
@@ -6068,7 +6068,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  static int amdgpu_dm_connector_get_modes(struct drm_connector *connector)
  {
  	struct amdgpu_dm_connector *amdgpu_dm_connector =
-@@ -3143,6 +3518,10 @@ static int amdgpu_dm_connector_get_modes(struct drm_connector *connector)
+@@ -3148,6 +3523,10 @@ static int amdgpu_dm_connector_get_modes(struct drm_connector *connector)
  		if (encoder)
  			amdgpu_dm_connector_add_common_modes(encoder, connector);
  		amdgpu_dm_connector_add_freesync_modes(connector, drm_edid);
@@ -6079,7 +6079,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	}
  	amdgpu_dm_fbc_init(connector);
  
-@@ -3299,6 +3678,12 @@ void amdgpu_dm_connector_init_helper(struct amdgpu_display_manager *dm,
+@@ -3304,6 +3683,12 @@ void amdgpu_dm_connector_init_helper(struct amdgpu_display_manager *dm,
  		/* Content Type is currently only implemented for HDMI. */
  		drm_connector_attach_content_type_property(&aconnector->base);
  	}
@@ -6092,7 +6092,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  
  	if (connector_type == DRM_MODE_CONNECTOR_HDMIA) {
  		if (!drm_mode_create_hdmi_colorspace_property(&aconnector->base, supported_colorspaces))
-@@ -3618,6 +4003,41 @@ void dm_restore_drm_connector_state(struct drm_device *dev,
+@@ -3623,6 +4008,41 @@ void dm_restore_drm_connector_state(struct drm_device *dev,
  		dm_force_atomic_commit(&aconnector->base);
  }
  
@@ -6134,7 +6134,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  static bool dm_edid_parser_send_cea(struct amdgpu_display_manager *dm,
  		unsigned int offset,
  		unsigned int total_length,
-@@ -3840,6 +4260,39 @@ STATIC_IFN_KUNIT int parse_hdmi_amd_vsdb(struct amdgpu_dm_connector *aconnector,
+@@ -3845,6 +4265,39 @@ STATIC_IFN_KUNIT int parse_hdmi_amd_vsdb(struct amdgpu_dm_connector *aconnector,
  }
  EXPORT_IF_KUNIT(parse_hdmi_amd_vsdb);
  
@@ -6174,7 +6174,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  /**
   * amdgpu_dm_update_freesync_caps - Update Freesync capabilities
   *
-@@ -3867,6 +4320,9 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
+@@ -3872,6 +4325,9 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
  	struct amdgpu_hdmi_vsdb_info vsdb_info = {0};
  	const struct edid *edid;
  	bool freesync_capable = false;
@@ -6184,9 +6184,9 @@ index 45a69bf43971..d6ff16f7c604 100644
  	enum adaptive_sync_type as_type = ADAPTIVE_SYNC_TYPE_NONE;
  
  	if (!connector->state) {
-@@ -3963,6 +4419,30 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
- 		}
- 	}
+@@ -3986,6 +4442,30 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
+ 	    !sink->edid_caps.freesync_vcp_code)
+ 		freesync_capable = false;
  
 +#ifdef CONFIG_X86_PS5
 +	if (ps5_hdmi_vrr_enabled() && dm_ps5_is_hdmi_connector(connector)) {
@@ -6215,7 +6215,7 @@ index 45a69bf43971..d6ff16f7c604 100644
  	/* Handle MCCS */
  	if (do_mccs) {
  		dm_helpers_read_mccs_caps(adev->dm.dc->ctx, amdgpu_dm_connector->dc_link, sink);
-@@ -3975,6 +4455,11 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
+@@ -3998,6 +4478,11 @@ void amdgpu_dm_update_freesync_caps(struct drm_connector *connector,
  	}
  
  update:
@@ -6323,7 +6323,7 @@ index 881c8d1c3cc0..06ec0682fe02 100644
  	uint8_t underscan_vborder;
  	uint8_t underscan_hborder;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
-index 7e484adb4120..196a60bb48f8 100644
+index a51cf46d0e44..49eafb51fa6d 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
 +++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
 @@ -37,6 +37,46 @@
@@ -6396,11 +6396,11 @@ index 7e484adb4120..196a60bb48f8 100644
 +	}
 +#endif
 +
- 	if (new_crtc_state->vrr_supported) {
- 		new_crtc_state->stream->ignore_msa_timing_param = true;
- 		fs_vid_mode = new_crtc_state->freesync_config.state == VRR_STATE_ACTIVE_FIXED;
-@@ -228,6 +287,11 @@ void amdgpu_dm_update_freesync_state_on_stream(
- 		TRANSFER_FUNC_UNKNOWN,
+ 	/*
+ 	 * DC reads allow_freesync while validating the new state, for example
+ 	 * to keep SubVP off a single FreeSync display, but it is otherwise set
+@@ -253,6 +312,11 @@ void amdgpu_dm_update_freesync_state_on_stream(
+ 		app_tf,
  		&vrr_infopacket,
  		pack_sdp_v1_3);
 +#ifdef CONFIG_X86_PS5
@@ -6919,10 +6919,10 @@ index 76c612ecfe3c..953cd538402b 100644
 +#endif
  }
 diff --git a/drivers/gpu/drm/amd/display/dc/core/dc_resource.c b/drivers/gpu/drm/amd/display/dc/core/dc_resource.c
-index fc9080f0c093..fd7e1e1acb76 100644
+index 7fc0facc7cf1..b17a7dc14e71 100644
 --- a/drivers/gpu/drm/amd/display/dc/core/dc_resource.c
 +++ b/drivers/gpu/drm/amd/display/dc/core/dc_resource.c
-@@ -209,7 +209,9 @@ enum dce_version resource_parse_asic_id(struct hw_asic_id asic_id)
+@@ -211,7 +211,9 @@ enum dce_version resource_parse_asic_id(struct hw_asic_id asic_id)
  		    asic_id.chip_id == DEVICE_ID_NV_13FA ||
  		    asic_id.chip_id == DEVICE_ID_NV_13FB ||
  		    asic_id.chip_id == DEVICE_ID_NV_13FC ||
@@ -7290,7 +7290,7 @@ index 22ad6a743038..b0cac99ac034 100644
  		return true;
  
 diff --git a/drivers/gpu/drm/amd/display/dc/link/link_dpms.c b/drivers/gpu/drm/amd/display/dc/link/link_dpms.c
-index 25ec3d38a14e..5fe142942f07 100644
+index 39c3759802ea..e8a66a3fba35 100644
 --- a/drivers/gpu/drm/amd/display/dc/link/link_dpms.c
 +++ b/drivers/gpu/drm/amd/display/dc/link/link_dpms.c
 @@ -59,6 +59,10 @@
@@ -7349,7 +7349,7 @@ index 7146f8356233..b3a4656b604f 100644
  		  init_params->connector_index,
  		  signal_type_to_string(link->connector_signal));
 diff --git a/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c b/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
-index 24e3bbec15ff..6b77b392f143 100644
+index 8ff364d465de..43776e272349 100644
 --- a/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
 +++ b/drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
 @@ -1026,6 +1026,14 @@ bool link_decide_link_settings(struct dc_stream_state *stream,
@@ -7727,10 +7727,10 @@ index 3e7e63edc6a3..788acb9fed3d 100644
  		case 0x68:	/* Lucienne */
  		case 0x71:	/* Zen2 */
 diff --git a/drivers/iommu/amd/init.c b/drivers/iommu/amd/init.c
-index edcc187b8f14..83ba4caf7892 100644
+index 8b924d084ab7..d72c02e7cfaf 100644
 --- a/drivers/iommu/amd/init.c
 +++ b/drivers/iommu/amd/init.c
-@@ -3094,6 +3094,8 @@ static void __init free_iommu_resources(void)
+@@ -3142,6 +3142,8 @@ static void __init free_iommu_resources(void)
  	free_pci_segments();
  }
  
@@ -7739,7 +7739,7 @@ index edcc187b8f14..83ba4caf7892 100644
  static bool __init check_sb_ioapic(int devid)
  {
  	u8 bus = PCI_BUS_NUM(devid);
-@@ -3183,6 +3185,8 @@ static bool __init check_ioapic_information(void)
+@@ -3231,6 +3233,8 @@ static bool __init check_ioapic_information(void)
  	return ret;
  }
  
@@ -7748,7 +7748,7 @@ index edcc187b8f14..83ba4caf7892 100644
  static void __init free_dma_resources(void)
  {
  	amd_iommu_pdom_id_destroy();
-@@ -3312,8 +3316,11 @@ static int __init early_amd_iommu_init(void)
+@@ -3360,8 +3364,11 @@ static int __init early_amd_iommu_init(void)
  	if (!is_kdump_kernel() || amd_iommu_disabled)
  		disable_iommus();
  
@@ -9387,7 +9387,7 @@ index 000000000000..91fedcca4589
 +	return 0;
 +}
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
-index d2c0a78ae9f2..88026ed65de3 100644
+index 12c1f7868d91..62e0830000eb 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7925/pci.c
 @@ -4,6 +4,8 @@
@@ -9399,7 +9399,7 @@ index d2c0a78ae9f2..88026ed65de3 100644
  
  #include "mt7925.h"
  #include "mac.h"
-@@ -919,7 +921,118 @@ static struct pci_driver mt7925_pci_driver = {
+@@ -920,7 +922,118 @@ static struct pci_driver mt7925_pci_driver = {
  	.driver.pm	= pm_sleep_ptr(&mt7925_pm_ops),
  };
  
@@ -9519,7 +9519,7 @@ index d2c0a78ae9f2..88026ed65de3 100644
  MODULE_DEVICE_TABLE(pci, mt7925_pci_device_table);
  MODULE_FIRMWARE(MT7925_FIRMWARE_WM);
 diff --git a/drivers/pci/pci.c b/drivers/pci/pci.c
-index d79d2ee4ac69..dee2e2a6102d 100644
+index 7c6f2aba8144..261afc62b30d 100644
 --- a/drivers/pci/pci.c
 +++ b/drivers/pci/pci.c
 @@ -122,7 +122,11 @@ unsigned long pci_hotplug_bus_size = DEFAULT_HOTPLUG_BUS_SIZE;
@@ -9535,10 +9535,10 @@ index d79d2ee4ac69..dee2e2a6102d 100644
  /*
   * The default CLS is used if arch didn't set CLS explicitly and not
 diff --git a/drivers/pci/probe.c b/drivers/pci/probe.c
-index 27008e2ea5af..06d4dc14a388 100644
+index 46121c22b26b..3e9fdf06775b 100644
 --- a/drivers/pci/probe.c
 +++ b/drivers/pci/probe.c
-@@ -2803,6 +2803,14 @@ static int next_ari_fn(struct pci_bus *bus, struct pci_dev *dev, int fn)
+@@ -2808,6 +2808,14 @@ static int next_ari_fn(struct pci_bus *bus, struct pci_dev *dev, int fn)
  	u16 cap = 0;
  	unsigned int next_fn;
  
@@ -19204,7 +19204,7 @@ index 000000000000..79d4f8e5103d
 +MODULE_ALIAS("platform:ps5-cec");
 diff --git a/drivers/ps5/ps5-cpufreq.c b/drivers/ps5/ps5-cpufreq.c
 new file mode 100644
-index 0000000..e4abc5a
+index 000000000000..e4abc5aae0c6
 --- /dev/null
 +++ b/drivers/ps5/ps5-cpufreq.c
 @@ -0,0 +1,239 @@
@@ -25343,10 +25343,10 @@ index 000000000000..e3fd6f3e59b6
 +	RET
 +SYM_FUNC_END(svm_run_guest)
 diff --git a/drivers/usb/core/driver.c b/drivers/usb/core/driver.c
-index bf660b15a0f6..644d2fadd457 100644
+index 9af0184276c1..0b1b6b363ef9 100644
 --- a/drivers/usb/core/driver.c
 +++ b/drivers/usb/core/driver.c
-@@ -1633,11 +1633,15 @@ int usb_suspend(struct device *dev, pm_message_t msg)
+@@ -1632,11 +1632,15 @@ int usb_suspend(struct device *dev, pm_message_t msg)
  	 */
  	choose_wakeup(udev, msg);
  	r = usb_suspend_both(udev, msg);
@@ -25502,7 +25502,7 @@ index 174580c1281a..87d0ec62b3d1 100644
  obj-$(CONFIG_USB_XHCI_PCI_RENESAS)	+= xhci-pci-renesas.o
  obj-$(CONFIG_USB_XHCI_PLATFORM) += xhci-plat-hcd.o
 diff --git a/drivers/usb/host/xhci-pci.c b/drivers/usb/host/xhci-pci.c
-index a8889081ae82..5fbf7f22f413 100644
+index b407676808fc..c4a9f97587db 100644
 --- a/drivers/usb/host/xhci-pci.c
 +++ b/drivers/usb/host/xhci-pci.c
 @@ -19,6 +19,7 @@
@@ -25564,7 +25564,7 @@ index a8889081ae82..5fbf7f22f413 100644
  		pm_runtime_get(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_allow(&dev->dev);
-@@ -727,9 +749,15 @@ void xhci_pci_remove(struct pci_dev *dev)
+@@ -730,9 +752,15 @@ void xhci_pci_remove(struct pci_dev *dev)
  	xhci = hcd_to_xhci(pci_get_drvdata(dev));
  	set_power_d3 = xhci->quirks & XHCI_SPURIOUS_WAKEUP;
  
@@ -25581,7 +25581,7 @@ index a8889081ae82..5fbf7f22f413 100644
  		pm_runtime_put(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_forbid(&dev->dev);
-@@ -840,7 +868,13 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
+@@ -843,7 +871,13 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
  	if (xhci->quirks & XHCI_DISABLE_SPARSE)
  		xhci_sparse_control_quirk(hcd);
  
@@ -25595,7 +25595,7 @@ index a8889081ae82..5fbf7f22f413 100644
  
  	/* synchronize irq when using MSI-X */
  	xhci_msix_sync_irqs(xhci);
-@@ -887,6 +921,34 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
+@@ -890,6 +924,34 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
  	if (xhci->quirks & XHCI_PME_STUCK_QUIRK)
  		xhci_pme_quirk(hcd);
  
@@ -25630,7 +25630,7 @@ index a8889081ae82..5fbf7f22f413 100644
  	return xhci_resume(xhci, power_lost, is_auto_resume);
  }
  
-@@ -959,6 +1021,7 @@ static const struct pci_device_id pci_ids[] = {
+@@ -962,6 +1024,7 @@ static const struct pci_device_id pci_ids[] = {
  	/* handle any USB 3.0 xHCI controller */
  	{ PCI_DEVICE_CLASS(PCI_CLASS_SERIAL_USB_XHCI, ~0),
  	},
@@ -26212,7 +26212,7 @@ index 000000000000..91e481322c75
 +void salina_stop_xhci_poller(void);
 \ No newline at end of file
 diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
-index ec278a9f9540..b8d6a31cad31 100644
+index 2a8585581aa8..ef5875ce2768 100644
 --- a/drivers/usb/host/xhci-ring.c
 +++ b/drivers/usb/host/xhci-ring.c
 @@ -61,6 +61,8 @@
@@ -26224,9 +26224,9 @@ index ec278a9f9540..b8d6a31cad31 100644
  
  static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
  			 u32 field1, u32 field2,
-@@ -3089,12 +3091,13 @@ static void xhci_clear_interrupt_pending(struct xhci_interrupter *ir)
+@@ -3140,12 +3142,13 @@ static void xhci_clear_interrupt_pending(struct xhci_interrupter *ir)
   * Handle all OS-owned events on an interrupter event ring. It may drop
-  * and reaquire xhci->lock between event processing.
+  * and reacquire xhci->lock between event processing.
   */
 -static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
 +int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
@@ -26239,7 +26239,7 @@ index ec278a9f9540..b8d6a31cad31 100644
  
  	xhci_clear_interrupt_pending(ir);
  
-@@ -3137,6 +3140,11 @@ static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir
+@@ -3188,6 +3191,11 @@ static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir
  
  		if (err)
  			break;
@@ -26262,7 +26262,7 @@ index 000000000000..193ac03a3074
 +dma_addr_t xhci_trb_virt_to_dma(struct xhci_segment *seg, union xhci_trb *trb);
 +int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir, bool skip_events);
 diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
-index a9e47e178c28..e694e16819b0 100644
+index c5000b82b107..9dcf549fbb0a 100644
 --- a/drivers/usb/host/xhci.c
 +++ b/drivers/usb/host/xhci.c
 @@ -27,6 +27,7 @@
@@ -26730,7 +26730,7 @@ index 49ab8dbb885f..b0011d326d3c 100644
  	int offload_usage;
  	spinlock_t offload_lock;
 diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
-index 1641d879dbda..506559dd87f9 100644
+index 9dc714d9145e..ec7b61a939a4 100644
 --- a/include/net/bluetooth/hci.h
 +++ b/include/net/bluetooth/hci.h
 @@ -306,6 +306,14 @@ enum {
@@ -26775,7 +26775,7 @@ index b3c8553d7bd6..397488fcd041 100644
  {
  	if (!alloc_cpumask_var(&frozen_cpus, GFP_KERNEL|__GFP_ZERO))
 diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
-index 57c44268698f..71dea14f0a5f 100644
+index 32c055df02da..c197cb7adb44 100644
 --- a/kernel/power/suspend.c
 +++ b/kernel/power/suspend.c
 @@ -74,6 +74,21 @@ bool pm_suspend_default_s2idle(void)
@@ -26800,7 +26800,7 @@ index 57c44268698f..71dea14f0a5f 100644
  void s2idle_set_ops(const struct platform_s2idle_ops *ops)
  {
  	unsigned int sleep_flags;
-@@ -591,6 +606,7 @@ static int enter_state(suspend_state_t state)
+@@ -595,6 +610,7 @@ static int enter_state(suspend_state_t state)
  	if (!mutex_trylock(&system_transition_mutex))
  		return -EBUSY;
  
@@ -26808,7 +26808,7 @@ index 57c44268698f..71dea14f0a5f 100644
  	if (state == PM_SUSPEND_TO_IDLE)
  		s2idle_begin();
  
-@@ -622,6 +638,7 @@ static int enter_state(suspend_state_t state)
+@@ -626,6 +642,7 @@ static int enter_state(suspend_state_t state)
  	pm_pr_dbg("Finishing wakeup.\n");
  	suspend_finish();
   Unlock:
@@ -26817,10 +26817,10 @@ index 57c44268698f..71dea14f0a5f 100644
  	return error;
  }
 diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
-index a92a81846e9d..ed8e0f7cb53f 100644
+index 54ecb0a79f94..801dbdfba505 100644
 --- a/net/bluetooth/hci_sync.c
 +++ b/net/bluetooth/hci_sync.c
-@@ -5115,6 +5115,12 @@ static int hci_le_set_default_phy_sync(struct hci_dev *hdev)
+@@ -5437,6 +5437,12 @@ static int hci_le_set_default_phy_sync(struct hci_dev *hdev)
  {
  	struct hci_cp_le_set_default_phy cp;
  
@@ -26861,10 +26861,10 @@ index 28169d7e143b..44f516daa21d 100755
  	do
  		case "$1" in
 diff --git a/sound/hda/controllers/intel.c b/sound/hda/controllers/intel.c
-index 24015c73a67f..6c134508a759 100644
+index 7d3f2b603078..74bfc5aebe36 100644
 --- a/sound/hda/controllers/intel.c
 +++ b/sound/hda/controllers/intel.c
-@@ -2661,6 +2661,8 @@ static const struct pci_device_id azx_ids[] = {
+@@ -2675,6 +2675,8 @@ static const struct pci_device_id azx_ids[] = {
  	  AZX_DCAPS_PM_RUNTIME },
  	{ PCI_VDEVICE(ATI, 0x1308),
  	  .driver_data = AZX_DRIVER_ATIHDMI_NS | AZX_DCAPS_PRESET_ATI_HDMI_NS },
@@ -28910,10 +28910,10 @@ index a2b8f7033616..483a86fa02d5 100644
  	DRM_FORMAT_ABGR8888,
  	DRM_FORMAT_RGB565,
 diff --git a/drivers/gpu/drm/amd/display/dc/core/dc.c b/drivers/gpu/drm/amd/display/dc/core/dc.c
-index 519ac878ada1..cd0575525a10 100644
+index 95110dd65ae3..7955ca5d822d 100644
 --- a/drivers/gpu/drm/amd/display/dc/core/dc.c
 +++ b/drivers/gpu/drm/amd/display/dc/core/dc.c
-@@ -1199,6 +1199,19 @@ static void disable_all_writeback_pipes_for_stream(
+@@ -1201,6 +1201,19 @@ static void disable_all_writeback_pipes_for_stream(
  		stream->writeback_info[i].wb_enabled = false;
  }
  
@@ -28933,7 +28933,7 @@ index 519ac878ada1..cd0575525a10 100644
  static void apply_ctx_interdependent_lock(struct dc *dc,
  					  struct dc_state *context,
  					  struct dc_stream_state *stream,
-@@ -1467,6 +1480,8 @@ static void disable_dangling_plane(struct dc *dc, struct dc_state *context)
+@@ -1469,6 +1482,8 @@ static void disable_dangling_plane(struct dc *dc, struct dc_state *context)
  				dc_update_visual_confirm_color(dc, context, pipe);
  			}
  
@@ -28942,7 +28942,7 @@ index 519ac878ada1..cd0575525a10 100644
  			if (dc->hwss.apply_ctx_for_surface) {
  				apply_ctx_interdependent_lock(dc, dc->current_state, old_stream, true);
  				dc->hwss.apply_ctx_for_surface(dc, old_stream, 0, dangling_context);
-@@ -2381,6 +2396,7 @@ static enum dc_status dc_commit_state_no_check(struct dc *dc, struct dc_state *c
+@@ -2396,6 +2411,7 @@ static enum dc_status dc_commit_state_no_check(struct dc *dc, struct dc_state *c
  	if (dc->res_pool->funcs->prepare_mcache_programming)
  		dc->res_pool->funcs->prepare_mcache_programming(dc, context);
  	if (dc->hwss.program_front_end_for_ctx) {
@@ -28950,7 +28950,7 @@ index 519ac878ada1..cd0575525a10 100644
  		dc->hwss.interdependent_update_lock(dc, context, true);
  		dc->hwss.program_front_end_for_ctx(dc, context);
  
-@@ -4976,6 +4992,9 @@ static void commit_planes_for_stream(struct dc *dc,
+@@ -4993,6 +5009,9 @@ static void commit_planes_for_stream(struct dc *dc,
  	if (dc->hwseq->funcs.wait_for_pipe_update_if_needed)
  		dc->hwseq->funcs.wait_for_pipe_update_if_needed(dc, top_pipe_to_program, update_type < UPDATE_TYPE_FULL);
  
@@ -28961,10 +28961,10 @@ index 519ac878ada1..cd0575525a10 100644
  		if (dc->hwss.subvp_pipe_control_lock)
  			dc->hwss.subvp_pipe_control_lock(dc, context, true, should_lock_all_pipes, NULL, subvp_prev_use);
 diff --git a/include/linux/blkdev.h b/include/linux/blkdev.h
-index 4f7905c3412b..29ab86e621ff 100644
+index b5d247474e77..0435e2c31a3b 100644
 --- a/include/linux/blkdev.h
 +++ b/include/linux/blkdev.h
-@@ -1009,9 +1009,14 @@ bool disk_check_media_change(struct gendisk *disk);
+@@ -1007,9 +1007,14 @@ bool disk_check_media_change(struct gendisk *disk);
  void set_capacity(struct gendisk *disk, sector_t size);
  
  #ifdef CONFIG_BLOCK_HOLDER_DEPRECATED
@@ -29107,9 +29107,10 @@ index 000000000000..6b97c8599845
 +	device_remove_file(adev->dev, &dev_attr_gpu_busy_percent);
 +}
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/init.c b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
+index 49be2fa4e3fa..654bab37133d 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
-@@ -207,8 +207,13 @@
+@@ -207,8 +207,13 @@ int mt7921_register_device(struct mt792x_dev *dev)
  	dev->pm.stats.last_wake_event = jiffies;
  	dev->pm.stats.last_doze_event = jiffies;
  
