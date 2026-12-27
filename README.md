@@ -43,7 +43,6 @@ On a PS5 Pro, also install the Viola firmware service, see [firmware/README.md](
 
 ## Bugs
 
-- screen save does not work properly
 - hdmi audio output does not work on some monitors
 - hdmi 1440p and 2160p video output does not work on some monitors
 
