@@ -19508,10 +19508,10 @@ index 000000000000..5ea1519823c3
 +#endif /* _PS5_FAN_H */
 diff --git a/drivers/ps5/ps5_rtc.c b/drivers/ps5/ps5_rtc.c
 new file mode 100644
-index 000000000000..69a4552233a9
+index 000000000000..347dddc7fcbb
 --- /dev/null
 +++ b/drivers/ps5/ps5_rtc.c
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,501 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PS5 real-time clock.
@@ -19522,7 +19522,7 @@ index 000000000000..69a4552233a9
 + * offset 0x6c): time = raw + epoch + correction.
 + *
 + * Setting the time saves a new correction the way Sony's OS does, only for
-+ * the tested registry layout, at most a week from the stored value and
++ * the known registry layout, at most a week from the stored value and
 + * PS5_RTC_MAX_SAVES times per boot. A failed save stops saving until reboot.
 + */
 +
@@ -19565,7 +19565,6 @@ index 000000000000..69a4552233a9
 +#define PS5_REG_IMAGE		(PS5_NVS_CHUNKS * PS5_NVS_CHUNK)
 +#define PS5_REG_GENERATION	0x0a
 +#define PS5_REG_SUM1		0x10
-+#define PS5_REG_LAYOUT		0x24
 +#define PS5_REG_CORRECTION	0x6c
 +#define PS5_REG_HALF		0x600
 +#define PS5_REG_SAVED_US	0x604
@@ -19576,9 +19575,7 @@ index 000000000000..69a4552233a9
 +
 +static const u16 ps5_nvs_offsets[PS5_NVS_CHUNKS] = { 0x1000, 0x1300, 0x1620, 0x1920 };
 +/* Registry header of the layout with the correction at 0x6c. */
-+static const u8 ps5_reg_head1[4] = { 0x01, 0x00, 0x30, 0x01 };
-+static const u8 ps5_reg_head2[4] = { 0x31, 0x00, 0x70, 0x01 };
-+#define PS5_REG_LAYOUT_ID	0x01320001
++static const u8 ps5_reg_head[4] = { 0x31, 0x00, 0x70, 0x01 };
 +
 +struct ps5_rtc {
 +	s64 correction;
@@ -19674,12 +19671,13 @@ index 000000000000..69a4552233a9
 +	       get_unaligned_be32(image + PS5_REG_SUM2) == ps5_reg_sum2(image);
 +}
 +
-+/* Accept only the layout seen on the tested consoles. */
++/*
++ * Accept only the known layout. The words at 0x00 and 0x24 differ between
++ * system software versions with this same layout, so they are not checked.
++ */
 +static bool ps5_reg_known(const u8 *image)
 +{
-+	return !memcmp(image, ps5_reg_head1, sizeof(ps5_reg_head1)) &&
-+	       !memcmp(image + 6, ps5_reg_head2, sizeof(ps5_reg_head2)) &&
-+	       get_unaligned_le32(image + PS5_REG_LAYOUT) == PS5_REG_LAYOUT_ID &&
++	return !memcmp(image + 6, ps5_reg_head, sizeof(ps5_reg_head)) &&
 +	       get_unaligned_le16(image + PS5_REG_USED2) < 0xbc1;
 +}
 +
