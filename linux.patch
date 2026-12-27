@@ -7095,7 +7095,7 @@ index 9459e8f28338..e639d02f8b1b 100644
  	enc10->base.id = init_data->encoder;
  
 diff --git a/drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c b/drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
-index d913f065ecca..501f97a733f3 100644
+index d913f065ecca..0c87e1652593 100644
 --- a/drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
 +++ b/drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
 @@ -32,6 +32,10 @@
@@ -7109,7 +7109,37 @@ index d913f065ecca..501f97a733f3 100644
  #define DC_LOGGER \
  		enc1->base.ctx->logger
  
-@@ -1333,12 +1337,17 @@ static void enc1_se_setup_dp_audio(
+@@ -880,6 +884,17 @@ void enc1_stream_encoder_stop_dp_info_packets(
+ 	/* stop generic packets on DP */
+ 	struct dcn10_stream_encoder *enc1 = DCN10STRENC_FROM_STRENC(enc);
+ 	uint32_t value = 0;
++#ifdef CONFIG_X86_PS5
++	uint32_t gsp4 = 0;
++
++	/*
++	 * The PS5 loader leaves generic packet 4 enabled, and the HDMI bridge
++	 * shows no picture without it. amdgpu never programs GSP4 for normal
++	 * streams, so clearing it here blanks every output after the first
++	 * stream disable (DPMS off/on, modeset). Keep it as found.
++	 */
++	REG_GET(DP_SEC_CNTL, DP_SEC_GSP4_ENABLE, &gsp4);
++#endif
+ 
+ 	REG_SET_10(DP_SEC_CNTL, 0,
+ 		DP_SEC_GSP0_ENABLE, 0,
+@@ -893,6 +908,11 @@ void enc1_stream_encoder_stop_dp_info_packets(
+ 		DP_SEC_MPG_ENABLE, 0,
+ 		DP_SEC_STREAM_ENABLE, 0);
+ 
++#ifdef CONFIG_X86_PS5
++	if (gsp4)
++		REG_UPDATE(DP_SEC_CNTL, DP_SEC_GSP4_ENABLE, 1);
++#endif
++
+ 	/* this register shared with audio info frame.
+ 	 * therefore we need to keep master enabled
+ 	 * if at least one of the fields is not 0 */
+@@ -1333,12 +1353,17 @@ static void enc1_se_setup_dp_audio(
  	struct stream_encoder *enc)
  {
  	struct dcn10_stream_encoder *enc1 = DCN10STRENC_FROM_STRENC(enc);
