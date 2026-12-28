@@ -193,6 +193,7 @@ to turn it on, add `S3_RESUME_ENABLED=1` to `cmdline.txt` and reboot. `systemctl
 | `ps5_acpi` | `1` | `0` acpi interpreter off, no rest mode |
 | `ps5_sleep.rest_enable` | `1` | `0` dont prepare rest mode, a deep suspend is refused. **live** |
 | `ps5_sleep.rest_standby_ms` | `10000` | standby time before the rest, in ms. **live** |
+| `ps5_sleep.rest_restart` | `0` | `1` a kexec (`systemctl kexec`) starts the new kernel from a rest, after a power cut that resets the devices. `0` starts it directly. **live** |
 | `ps5_led.suspend_preset` | `orange_rest` | light bar preset while suspending, empty leaves it as it is. `orange_rest` fades to orange and holds it, so the light bar stays lit in rest mode. **live** |
 | `ps5_buzzer.resume_beep` | `1` | beep after a wake from rest mode, `0` no beep. **live** |
 
