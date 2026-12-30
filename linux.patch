@@ -598,6 +598,36 @@ index ed2162a97bd2..2d3777adebfa 100644
  	if (acpi_gsi_to_irq(gsi, &irq) < 0) {
  		pr_err("SCI (ACPI GSI %d) not registered\n", gsi);
  		return AE_OK;
+diff --git a/drivers/acpi/processor_idle.c b/drivers/acpi/processor_idle.c
+index e113bcbbb882..3689082d3bc7 100644
+--- a/drivers/acpi/processor_idle.c
++++ b/drivers/acpi/processor_idle.c
+@@ -36,6 +36,9 @@
+ #include <asm/apic.h>
+ #include <asm/cpu.h>
+ #endif
++#ifdef CONFIG_X86_PS5
++#include <asm/setup.h>
++#endif
+ 
+ #define ACPI_IDLE_STATE_START	(IS_ENABLED(CONFIG_ARCH_HAS_CPU_RELAX) ? 1 : 0)
+ 
+@@ -822,6 +825,15 @@ static void acpi_processor_setup_cstates(struct acpi_processor *pr)
+ static inline void acpi_processor_update_max_cstate(void)
+ {
+ 	dmi_check_system(processor_power_dmi_table);
++#ifdef CONFIG_X86_PS5
++	/* No DMI on the PS5. Its C2, core power-off, saves no measurable power. */
++	if (boot_params.hdr.hardware_subarch == X86_SUBARCH_PS5 &&
++	    max_cstate <= ACPI_PROCESSOR_MAX_POWER) {
++		pr_notice("PS5 detected - limiting to C1 max_cstate. Override with \"processor.max_cstate=%d\"\n",
++			  ACPI_PROCESSOR_MAX_POWER + 1);
++		max_cstate = 1;
++	}
++#endif
+ 	max_cstate = acpi_processor_cstate_check(max_cstate);
+ 	if (max_cstate < ACPI_C_STATES_MAX)
+ 		pr_notice("processor limited to max C-state %d\n", max_cstate);
 diff --git a/drivers/ata/Kconfig b/drivers/ata/Kconfig
 index 8ef9398b704f..2df414017e17 100644
 --- a/drivers/ata/Kconfig
@@ -3973,7 +4003,7 @@ index a6f95ff47d24..f280a5c213fd 100644
  
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c
 new file mode 100644
-index 000000000000..9d904ae2a336
+index 000000000000..3c741446f8f5
 --- /dev/null
 +++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_reset.c
 @@ -0,0 +1,372 @@
@@ -4040,8 +4070,8 @@ index 000000000000..9d904ae2a336
 +};
 +
 +/*
-+ * amdgpu_gfx_rlc_enter_safe_mode() does nothing with cg_flags 0, as on this
-+ * GC.  No safe mode once the RLC is halted: the SMU block stops it at driver
++ * amdgpu_gfx_rlc_enter_safe_mode() does nothing without GFX clock gating.
++ * No safe mode once the RLC is halted: the SMU block stops it at driver
 + * unload.
 + */
 +static bool ps5_gc_enter_safe_mode(struct amdgpu_device *adev)
@@ -4570,7 +4600,7 @@ index 17db7264269e..0bb828504cd5 100644
  	if (i != 0 && adev->vcn.per_inst_fw) {
  		r = amdgpu_ucode_request(adev, &adev->vcn.inst[i].fw,
 diff --git a/drivers/gpu/drm/amd/amdgpu/gfx_v10_0.c b/drivers/gpu/drm/amd/amdgpu/gfx_v10_0.c
-index 00798d80479f..621df344abca 100644
+index 00798d80479f..3f3d4efb0486 100644
 --- a/drivers/gpu/drm/amd/amdgpu/gfx_v10_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/gfx_v10_0.c
 @@ -3578,43 +3578,84 @@ static const struct soc15_reg_golden golden_settings_gc_10_3_5[] = {
@@ -4758,20 +4788,92 @@ index 00798d80479f..621df344abca 100644
  		amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC2);
  		amdgpu_gfx_cp_init_microcode(adev, AMDGPU_UCODE_ID_CP_MEC2_JT);
  	} else {
-@@ -7534,6 +7609,12 @@ static int gfx_v10_0_hw_init(struct amdgpu_ip_block *ip_block)
+@@ -5253,6 +5328,12 @@ static void gfx_v10_0_init_gds_vmid(struct amdgpu_device *adev)
+ }
+ 
+ 
++static bool gfx_v10_0_is_ps5(struct amdgpu_device *adev)
++{
++	return IS_ENABLED(CONFIG_X86_PS5) &&
++	       adev->asic_type == CHIP_CYAN_SKILLFISH;
++}
++
+ static void gfx_v10_0_tcp_harvest(struct amdgpu_device *adev)
+ {
+ 	int i, j, k;
+@@ -5260,6 +5341,7 @@ static void gfx_v10_0_tcp_harvest(struct amdgpu_device *adev)
+ 	u32 tmp, wgp_active_bitmap = 0;
+ 	u32 gcrd_targets_disable_tcp = 0;
+ 	u32 utcl_invreq_disable = 0;
++	u32 gcrd = SOC15_REG_OFFSET(GC, 0, mmGCRD_SA_TARGETS_DISABLE);
+ 	/*
+ 	 * GCRD_TARGETS_DISABLE field contains
+ 	 * for Navi10/Navi12: GL1C=[18:15], SQC=[14:10], TCP=[9:0]
+@@ -5280,6 +5362,10 @@ static void gfx_v10_0_tcp_harvest(struct amdgpu_device *adev)
+ 		4 + /* RMI */
+ 		1); /* SQG */
+ 
++	/* the PS5 Pro has GCRD_SA_TARGETS_DISABLE one register further */
++	if (amdgpu_ps5_viola_fw(adev))
++		gcrd++;
++
+ 	mutex_lock(&adev->grbm_idx_mutex);
+ 	for (i = 0; i < adev->gfx.config.max_shader_engines; i++) {
+ 		for (j = 0; j < adev->gfx.config.max_sh_per_se; j++) {
+@@ -5298,21 +5384,22 @@ static void gfx_v10_0_tcp_harvest(struct amdgpu_device *adev)
+ 					gcrd_targets_disable_tcp |= 3 << (2 * k);
+ 					gcrd_targets_disable_tcp |= 1 << (k + (max_wgp_per_sh * 2));
+ 					utcl_invreq_disable |= (3 << (2 * k)) |
+-						(3 << (2 * (max_wgp_per_sh + k)));
++						(3U << (2 * (max_wgp_per_sh + k)));
+ 				}
+ 			}
+ 
+ 			tmp = RREG32_SOC15(GC, 0, mmUTCL1_UTCL0_INVREQ_DISABLE);
+ 			/* only override TCP & SQC bits */
+-			tmp &= (0xffffffffU << (4 * max_wgp_per_sh));
++			tmp &= ~GENMASK(4 * max_wgp_per_sh - 1, 0);
+ 			tmp |= (utcl_invreq_disable & utcl_invreq_disable_mask);
+ 			WREG32_SOC15(GC, 0, mmUTCL1_UTCL0_INVREQ_DISABLE, tmp);
+ 
+-			tmp = RREG32_SOC15(GC, 0, mmGCRD_SA_TARGETS_DISABLE);
+-			/* only override TCP & SQC bits */
+-			tmp &= (0xffffffffU << (3 * max_wgp_per_sh));
++			tmp = RREG32(gcrd);
++			/* only override TCP & SQC bits, and GL1C on the PS5 */
++			tmp &= gfx_v10_0_is_ps5(adev) ? ~gcrd_targets_disable_mask :
++			       ~GENMASK(3 * max_wgp_per_sh - 1, 0);
+ 			tmp |= (gcrd_targets_disable_tcp & gcrd_targets_disable_mask);
+-			WREG32_SOC15(GC, 0, mmGCRD_SA_TARGETS_DISABLE, tmp);
++			WREG32(gcrd, tmp);
+ 		}
+ 	}
+ 
+@@ -7527,13 +7614,22 @@ static int gfx_v10_0_hw_init(struct amdgpu_ip_block *ip_block)
+ 	 */
+ 	if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 10) ||
+ 	    amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 1) ||
+-	    amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 2))
++	    amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 2) ||
++	    (gfx_v10_0_is_ps5(adev) && !amdgpu_is_viola(adev)))
+ 		gfx_v10_0_tcp_harvest(adev);
+ 
+ 	r = gfx_v10_0_cp_resume(adev);
  	if (r)
  		return r;
  
 +#ifdef CONFIG_X86_PS5
 +	/* PS5 Pro: WGPs can only be enabled once the RLC runs. */
-+	if (amdgpu_ps5_viola_fw(adev))
++	if (amdgpu_ps5_viola_fw(adev)) {
 +		mp1_viola_enable_wgps();
++		gfx_v10_0_tcp_harvest(adev);
++	}
 +#endif
 +
  	if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 3, 0))
  		gfx_v10_3_program_pbb_mode(adev);
  
-@@ -7827,6 +7908,12 @@ static int gfx_v10_0_early_init(struct amdgpu_ip_block *ip_block)
+@@ -7827,6 +7923,12 @@ static int gfx_v10_0_early_init(struct amdgpu_ip_block *ip_block)
  
  	adev->gfx.funcs = &gfx_v10_0_gfx_funcs;
  
@@ -4784,7 +4886,230 @@ index 00798d80479f..621df344abca 100644
  	switch (amdgpu_ip_version(adev, GC_HWIP, 0)) {
  	case IP_VERSION(10, 1, 10):
  	case IP_VERSION(10, 1, 1):
-@@ -10118,6 +10205,21 @@ static u32 gfx_v10_0_get_cu_active_bitmap_per_sh(struct amdgpu_device *adev)
+@@ -7949,11 +8051,13 @@ static void gfx_v10_0_update_medium_grain_clock_gating(struct amdgpu_device *ade
+ 
+ 	/* It is disabled by HW by default */
+ 	if (enable && (adev->cg_flags & AMD_CG_SUPPORT_GFX_MGCG)) {
+-		/* 0 - Disable some blocks' MGCG */
++		/* 0 - Disable some blocks' MGCG, but not on the PS5 */
+ 		WREG32_SOC15(GC, 0, mmGRBM_GFX_INDEX, 0xe0000000);
+-		WREG32_SOC15(GC, 0, mmCGTT_WD_CLK_CTRL, 0xff000000);
+-		WREG32_SOC15(GC, 0, mmCGTT_VGT_CLK_CTRL, 0xff000000);
+-		WREG32_SOC15(GC, 0, mmCGTT_IA_CLK_CTRL, 0xff000000);
++		if (!gfx_v10_0_is_ps5(adev)) {
++			WREG32_SOC15(GC, 0, mmCGTT_WD_CLK_CTRL, 0xff000000);
++			WREG32_SOC15(GC, 0, mmCGTT_VGT_CLK_CTRL, 0xff000000);
++			WREG32_SOC15(GC, 0, mmCGTT_IA_CLK_CTRL, 0xff000000);
++		}
+ 
+ 		/* 1 - RLC_CGTT_MGCG_OVERRIDE */
+ 		def = data = RREG32_SOC15(GC, 0, mmRLC_CGTT_MGCG_OVERRIDE);
+@@ -7963,6 +8067,10 @@ static void gfx_v10_0_update_medium_grain_clock_gating(struct amdgpu_device *ade
+ 			  RLC_CGTT_MGCG_OVERRIDE__GFXIP_MGLS_OVERRIDE_MASK |
+ 			  RLC_CGTT_MGCG_OVERRIDE__GFXIP_FGCG_OVERRIDE_MASK |
+ 			  RLC_CGTT_MGCG_OVERRIDE__ENABLE_CGTS_LEGACY_MASK);
++		/* the PS5 keeps memory light sleep off without MGLS */
++		if (gfx_v10_0_is_ps5(adev) &&
++		    !(adev->cg_flags & AMD_CG_SUPPORT_GFX_MGLS))
++			data |= RLC_CGTT_MGCG_OVERRIDE__GFXIP_MGLS_OVERRIDE_MASK;
+ 
+ 		if (def != data)
+ 			WREG32_SOC15(GC, 0, mmRLC_CGTT_MGCG_OVERRIDE, data);
+@@ -8131,6 +8239,86 @@ static void gfx_v10_0_update_coarse_grain_clock_gating(struct amdgpu_device *ade
+ 	}
+ }
+ 
++#define PS5_FGCG_BASE	BIT(0)
++#define PS5_FGCG_PRO	BIT(1)
++#define PS5_FGCG_BOTH	(PS5_FGCG_BASE | PS5_FGCG_PRO)
++#define PS5_FGCG(r, clear, set, models)	{ r##_BASE_IDX, r, clear, set, models }
++
++/* PS5 fine grain clock gating, per block: the bits to clear and to set */
++static const struct {
++	u32 seg, reg, clear, set, models;
++} gfx_v10_0_ps5_fgcg[] = {
++	{ 1, 0x2ee1, 0x01000000, 0, PS5_FGCG_BASE },
++	{ 1, 0x2ed8, 0x40000000, 0, PS5_FGCG_BASE },
++	{ 1, 0x21ab, 0, 0x00000001, PS5_FGCG_BASE },
++	{ 1, 0x2eee, 0x00000018, 0, PS5_FGCG_BASE },
++	{ 1, 0x2eef, 0x00000100, 0, PS5_FGCG_BASE },
++	{ 1, 0x2eea, 0x40000000, 0, PS5_FGCG_BASE },
++	PS5_FGCG(mmCB_HW_CONTROL_3, 0x00018000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmCB_HW_CONTROL_4, 0x00c00000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmCGTT_PC_CLK_CTRL, 0x00020000, 0, PS5_FGCG_BASE),
++	PS5_FGCG(mmCGTT_SQG_CLK_CTRL, 0x0f000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmCGTT_SQ_CLK_CTRL, 0x0f000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmCGTT_VGT_CLK_CTRL, 0x01000000, 0, PS5_FGCG_BOTH),
++	{ 1, 0x507f, 0x00000200, 0, PS5_FGCG_BOTH },
++	{ 0, 0x1e21, 0x00008000, 0, PS5_FGCG_BOTH },
++	{ 0, 0x1e20, 0x00010000, 0, PS5_FGCG_BOTH },
++	PS5_FGCG(mmCP_DEBUG, 0x00000200, 0, PS5_FGCG_BOTH),
++	{ 0, 0x1dc0, 0x02000000, 0, PS5_FGCG_BOTH },
++	PS5_FGCG(mmDB_DEBUG4, 0x00000040, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmDB_FGCG_INTERFACES_CLK_CTRL, 0x0000007f, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmGCR_GENERAL_CNTL, 0x00002000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmGCVM_L2_CNTL4, 0x20000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmGC_ATC_L2_CNTL3, 0x40000000, 0, PS5_FGCG_BOTH),
++	{ 1, 0x480e, 0x00000001, 0, PS5_FGCG_BASE },
++	{ 1, 0x480d, 0x00000001, 0, PS5_FGCG_PRO },
++	PS5_FGCG(mmGL2C_CTRL3, 0x00008000, 0, PS5_FGCG_BOTH),
++	{ 0, 0x0db4, 0xc0000000, 0, PS5_FGCG_BOTH },
++	PS5_FGCG(mmGUS_MISC2, 0x00002000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmLDS_CONFIG, 0x00000018, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmPA_CL_ENHANCE, 0x00400000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmPA_PH_ENHANCE, 0x00000390, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmPA_SC_ENHANCE_1, 0x08804000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmPA_SC_ENHANCE_2, 0x00206000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmRLC_CLK_CNTL, 0x00005000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmRMI_SPARE, 0x0000000c, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmRMI_UTCL1_CNTL2, 0x40000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSDMA0_CHICKEN_BITS, 0, 0x01280000, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSDMA1_CHICKEN_BITS, 0, 0x01280000, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSP_CONFIG, 0x00000100, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSQC_DCACHE_UTCL0_CNTL2, 0x40000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSQC_ICACHE_UTCL0_CNTL2, 0x40000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSQC_MISC_CONFIG, 0x000000e0, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmSX_DEBUG_1, 0x00002000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmTCP_UTCL0_CNTL2, 0x40000000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmUTCL1_CTRL, 0x00001000, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmRLC_CGTT_MGCG_OVERRIDE,
++		 RLC_CGTT_MGCG_OVERRIDE__GFXIP_FGCG_OVERRIDE_MASK, 0, PS5_FGCG_BOTH),
++	PS5_FGCG(mmRLC_CLK_CNTL,
++		 RLC_CLK_CNTL__RLC_SRAM_CLK_GATER_OVERRIDE_MASK, 0, PS5_FGCG_PRO),
++};
++
++/* Turn on each block's fine grain gating; turning gating off leaves it on. */
++static void gfx_v10_0_ps5_enable_fgcg(struct amdgpu_device *adev)
++{
++	u32 model = amdgpu_ps5_viola_fw(adev) ? PS5_FGCG_PRO : PS5_FGCG_BASE;
++	u32 reg, def, data;
++	int i;
++
++	WREG32_SOC15(GC, 0, mmGRBM_GFX_INDEX, 0xe0000000);
++	for (i = 0; i < ARRAY_SIZE(gfx_v10_0_ps5_fgcg); i++) {
++		if (!(gfx_v10_0_ps5_fgcg[i].models & model))
++			continue;
++		reg = adev->reg_offset[GC_HWIP][0][gfx_v10_0_ps5_fgcg[i].seg] +
++		      gfx_v10_0_ps5_fgcg[i].reg;
++		def = RREG32(reg);
++		data = (def & ~gfx_v10_0_ps5_fgcg[i].clear) |
++		       gfx_v10_0_ps5_fgcg[i].set;
++		if (def != data)
++			WREG32(reg, data);
++	}
++}
++
+ static void gfx_v10_0_update_fine_grain_clock_gating(struct amdgpu_device *adev,
+ 						      bool enable)
+ {
+@@ -8139,6 +8327,12 @@ static void gfx_v10_0_update_fine_grain_clock_gating(struct amdgpu_device *adev,
+ 	if (!(adev->cg_flags & AMD_CG_SUPPORT_GFX_FGCG))
+ 		return;
+ 
++	if (gfx_v10_0_is_ps5(adev)) {
++		if (enable)
++			gfx_v10_0_ps5_enable_fgcg(adev);
++		return;
++	}
++
+ 	if (enable) {
+ 		def = data = RREG32_SOC15(GC, 0, mmRLC_CGTT_MGCG_OVERRIDE);
+ 		/* unset FGCG override */
+@@ -8233,12 +8427,25 @@ static void gfx_v10_0_apply_medium_grain_clock_gating_workaround(struct amdgpu_d
+ 		mmCGTS_SA1_QUAD1_SM_CTRL_REG
+ 	};
+ 
+-	if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 2)) {
++	if (amdgpu_ps5_viola_fw(adev)) {
++		/* PS5 Pro: 2 SAs of 8 WGPs of 2 CUs, laid out from 0x370 further */
++		reg_idx = SOC15_REG_OFFSET(GC, 0, mmCGTS_SA0_WGP00_CU0_TCP_CTRL_REG) + 0x370;
++		for (i = 0; i < 32; i++) {
++			WREG32(reg_idx, RREG32(reg_idx) |
++			       CGTS_SA0_WGP00_CU0_TCP_CTRL_REG__TCPI_LS_OVERRIDE_MASK);
++			reg_idx += mmCGTS_SA0_WGP00_CU1_TCP_CTRL_REG -
++				   mmCGTS_SA0_WGP00_CU0_TCP_CTRL_REG;
++		}
++	} else if (amdgpu_ip_version(adev, GC_HWIP, 0) == IP_VERSION(10, 1, 2) ||
++		   gfx_v10_0_is_ps5(adev)) {
+ 		for (i = 0; i < ARRAY_SIZE(tcp_ctrl_regs_nv12); i++) {
+ 			reg_idx = adev->reg_offset[GC_HWIP][0][mmCGTS_SA0_WGP00_CU0_TCP_CTRL_REG_BASE_IDX] +
+ 				  tcp_ctrl_regs_nv12[i];
+ 			reg_data = RREG32(reg_idx);
+ 			reg_data |= CGTS_SA0_WGP00_CU0_TCP_CTRL_REG__TCPI_LS_OVERRIDE_MASK;
++			/* the PS5 overrides TCPF too */
++			if (gfx_v10_0_is_ps5(adev))
++				reg_data |= CGTS_SA0_WGP00_CU0_TCP_CTRL_REG__TCPF_LS_OVERRIDE_MASK;
+ 			WREG32(reg_idx, reg_data);
+ 		}
+ 	} else {
+@@ -8264,6 +8471,9 @@ static void gfx_v10_0_apply_medium_grain_clock_gating_workaround(struct amdgpu_d
+ static int gfx_v10_0_update_gfx_clock_gating(struct amdgpu_device *adev,
+ 					    bool enable)
+ {
++	bool ps5_mgcg = gfx_v10_0_is_ps5(adev) &&
++			(adev->cg_flags & AMD_CG_SUPPORT_GFX_MGCG);
++
+ 	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
+ 
+ 	if (enable) {
+@@ -8273,6 +8483,27 @@ static int gfx_v10_0_update_gfx_clock_gating(struct amdgpu_device *adev,
+ 		 * ===  MGCG + MGLS ===
+ 		 */
+ 		gfx_v10_0_update_medium_grain_clock_gating(adev, enable);
++
++		/* PS5: if the RLC has not taken the overrides, leave GFX gating off */
++		if (ps5_mgcg &&
++		    (RREG32_SOC15(GC, 0, mmRLC_CGTT_MGCG_OVERRIDE) &
++		     (RLC_CGTT_MGCG_OVERRIDE__GFXIP_MGCG_OVERRIDE_MASK |
++		      RLC_CGTT_MGCG_OVERRIDE__GFXIP_FGCG_OVERRIDE_MASK))) {
++			gfx_v10_0_update_medium_grain_clock_gating(adev, false);
++			amdgpu_gfx_rlc_exit_safe_mode(adev, 0);
++			adev->cg_flags &= ~(AMD_CG_SUPPORT_GFX_FGCG |
++					    AMD_CG_SUPPORT_GFX_MGCG |
++					    AMD_CG_SUPPORT_GFX_MGLS |
++					    AMD_CG_SUPPORT_GFX_CGCG |
++					    AMD_CG_SUPPORT_GFX_CGLS |
++					    AMD_CG_SUPPORT_GFX_3D_CGCG |
++					    AMD_CG_SUPPORT_GFX_3D_CGLS |
++					    AMD_CG_SUPPORT_GFX_RLC_LS |
++					    AMD_CG_SUPPORT_GFX_CP_LS);
++			dev_warn(adev->dev, "GFX clock gating not taken, off for this boot\n");
++			return 0;
++		}
++
+ 		/* ===  CGCG /CGLS for GFX 3D Only === */
+ 		gfx_v10_0_update_3d_clock_gating(adev, enable);
+ 		/* ===  CGCG + CGLS === */
+@@ -8283,7 +8514,7 @@ static int gfx_v10_0_update_gfx_clock_gating(struct amdgpu_device *adev,
+ 		    (amdgpu_ip_version(adev, GC_HWIP, 0) ==
+ 		     IP_VERSION(10, 1, 1)) ||
+ 		    (amdgpu_ip_version(adev, GC_HWIP, 0) ==
+-		     IP_VERSION(10, 1, 2)))
++		     IP_VERSION(10, 1, 2)) || ps5_mgcg)
+ 			gfx_v10_0_apply_medium_grain_clock_gating_workaround(adev);
+ 	} else {
+ 		/* CGCG/CGLS should be disabled before MGCG/MGLS
+@@ -8296,6 +8527,10 @@ static int gfx_v10_0_update_gfx_clock_gating(struct amdgpu_device *adev,
+ 		gfx_v10_0_update_medium_grain_clock_gating(adev, enable);
+ 		/* disable fgcg at last*/
+ 		gfx_v10_0_update_fine_grain_clock_gating(adev, enable);
++
++		/* on the PS5 also when turning MGCG off */
++		if (ps5_mgcg)
++			gfx_v10_0_apply_medium_grain_clock_gating_workaround(adev);
+ 	}
+ 
+ 	if (adev->cg_flags &
+@@ -8495,6 +8730,8 @@ static int gfx_v10_0_set_clockgating_state(struct amdgpu_ip_block *ip_block,
+ 	case IP_VERSION(10, 1, 10):
+ 	case IP_VERSION(10, 1, 1):
+ 	case IP_VERSION(10, 1, 2):
++	case IP_VERSION(10, 1, 3):
++	case IP_VERSION(10, 1, 4):
+ 	case IP_VERSION(10, 3, 0):
+ 	case IP_VERSION(10, 3, 2):
+ 	case IP_VERSION(10, 3, 1):
+@@ -10118,6 +10355,21 @@ static u32 gfx_v10_0_get_cu_active_bitmap_per_sh(struct amdgpu_device *adev)
  	return cu_active_bitmap;
  }
  
@@ -4806,7 +5131,7 @@ index 00798d80479f..621df344abca 100644
  static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
  				 struct amdgpu_cu_info *cu_info)
  {
-@@ -10131,6 +10233,51 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
+@@ -10131,6 +10383,51 @@ static int gfx_v10_0_get_cu_info(struct amdgpu_device *adev,
  	amdgpu_gfx_parse_disable_cu(adev, disable_masks, 4, 2);
  
  	mutex_lock(&adev->grbm_idx_mutex);
@@ -5006,7 +5331,7 @@ index c70657bc089b..6cebe353ff94 100644
  	/* The sequence of these two function calls matters.*/
  	gmc_v10_0_init_golden_registers(adev);
 diff --git a/drivers/gpu/drm/amd/amdgpu/nv.c b/drivers/gpu/drm/amd/amdgpu/nv.c
-index 96faaf8c5737..fe37ea11615a 100644
+index 96faaf8c5737..b3b22d7b4031 100644
 --- a/drivers/gpu/drm/amd/amdgpu/nv.c
 +++ b/drivers/gpu/drm/amd/amdgpu/nv.c
 @@ -24,6 +24,7 @@
@@ -5040,18 +5365,33 @@ index 96faaf8c5737..fe37ea11615a 100644
  		dev_info(adev->dev, "MODE2 reset\n");
  		ret = nv_asic_mode2_reset(adev);
  		break;
-@@ -830,6 +840,10 @@ static int nv_common_early_init(struct amdgpu_ip_block *ip_block)
+@@ -830,6 +840,25 @@ static int nv_common_early_init(struct amdgpu_ip_block *ip_block)
  		adev->cg_flags = 0;
  		adev->pg_flags = 0;
  		adev->external_rev_id = adev->rev_id + 0x82;
 +#ifdef CONFIG_X86_PS5
 +		/* Hardcode bc250's id. Remove when mesa's patch is widely available. */
 +		adev->external_rev_id = 0x84;
++		/*
++		 * GFX clock gating, without memory light sleep on the PS5 Pro,
++		 * and not on a PS5 Pro with the Cyan Skillfish firmware.
++		 */
++		if (!amdgpu_is_viola(adev) || amdgpu_ps5_viola_fw(adev))
++			adev->cg_flags = AMD_CG_SUPPORT_GFX_FGCG |
++				AMD_CG_SUPPORT_GFX_MGCG |
++				AMD_CG_SUPPORT_GFX_CGCG |
++				AMD_CG_SUPPORT_GFX_CGLS |
++				AMD_CG_SUPPORT_GFX_3D_CGCG |
++				AMD_CG_SUPPORT_GFX_3D_CGLS;
++		if (!amdgpu_is_viola(adev))
++			adev->cg_flags |= AMD_CG_SUPPORT_GFX_MGLS |
++				AMD_CG_SUPPORT_GFX_RLC_LS |
++				AMD_CG_SUPPORT_GFX_CP_LS;
 +#endif
  		break;
  	case IP_VERSION(10, 3, 6):
  		adev->cg_flags = AMD_CG_SUPPORT_GFX_MGCG |
-@@ -987,8 +1001,48 @@ static int nv_common_suspend(struct amdgpu_ip_block *ip_block)
+@@ -987,8 +1016,48 @@ static int nv_common_suspend(struct amdgpu_ip_block *ip_block)
  	return nv_common_hw_fini(ip_block);
  }
  
@@ -7907,7 +8247,7 @@ index 9e70a0f3ae30..3d96aa229931 100644
  		adev->gfx.rlc.funcs->stop(adev);
  
 diff --git a/drivers/gpu/drm/amd/pm/swsmu/smu11/cyan_skillfish_ppt.c b/drivers/gpu/drm/amd/pm/swsmu/smu11/cyan_skillfish_ppt.c
-index bb9620666dae..d0762455f3fc 100644
+index bb9620666dae..ff3a4b52f22d 100644
 --- a/drivers/gpu/drm/amd/pm/swsmu/smu11/cyan_skillfish_ppt.c
 +++ b/drivers/gpu/drm/amd/pm/swsmu/smu11/cyan_skillfish_ppt.c
 @@ -33,6 +33,10 @@
@@ -7921,14 +8261,15 @@ index bb9620666dae..d0762455f3fc 100644
  /*
   * DO NOT use these for err/warn/info/debug messages.
   * Use dev_err, dev_warn, dev_info and dev_dbg instead.
-@@ -598,8 +602,143 @@ static const struct pptable_funcs cyan_skillfish_ppt_funcs = {
+@@ -598,8 +602,149 @@ static const struct pptable_funcs cyan_skillfish_ppt_funcs = {
  	.interrupt_work = smu_v11_0_interrupt_work,
  };
  
 +#ifdef CONFIG_X86_PS5
 +/*
 + * Viola firmware has no SMU metrics table. Read the gfx clock from the SMU
-+ * (QueryGfxclk) and the GPU temperature from Tctl.
++ * (QueryGfxclk), the GPU temperature from Tctl, and the power from the SMU's
++ * rail telemetry: the whole SoC's, CPU included, as on other APUs.
 + */
 +static int ps5_get_gfxclk(struct smu_context *smu, uint32_t *mhz)
 +{
@@ -7966,6 +8307,11 @@ index bb9620666dae..d0762455f3fc 100644
 +		break;
 +	case AMDGPU_PP_SENSOR_GPU_LOAD:
 +		*value = amdgpu_fence_ps5_busy_percent(smu->adev);
++		break;
++	case AMDGPU_PP_SENSOR_GPU_INPUT_POWER:
++		ret = ps5_mp1_soc_power(value);
++		if (ret)
++			return ret;
 +		break;
 +	default:
 +		return -EOPNOTSUPP;
@@ -17618,23 +17964,26 @@ index 000000000000..42b344f47724
 +#endif
 diff --git a/drivers/ps5/mp1.c b/drivers/ps5/mp1.c
 new file mode 100644
-index 000000000000..3a3ab91e075f
+index 000000000000..97f54b0bf3b4
 --- /dev/null
 +++ b/drivers/ps5/mp1.c
-@@ -0,0 +1,1037 @@
+@@ -0,0 +1,1245 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 +
 +#include <linux/atomic.h>
++#include <linux/hwmon.h>
 +#include <linux/module.h>
 +#include <linux/miscdevice.h>
 +#include <linux/mutex.h>
 +#include <linux/delay.h>
 +#include <linux/smp.h>
 +#include <linux/uaccess.h>
++#include <linux/units.h>
 +#include <linux/ps5.h>
 +#include <asm/amd/node.h>
++#include <asm/processor.h>
 +
 +#define MP1_IOC_MAGIC		'M'
 +
@@ -17669,6 +18018,7 @@ index 000000000000..3a3ab91e075f
 +#define MSR_DPM_WAC_ACC_INDEX	0xC0011076
 +#define MSR_DPM_WAC_DATA	0xC0011077
 +
++#define MP1_C2PMSG_51		0x3b109cc
 +#define MP1_C2PMSG_56		0x3b109e0
 +#define MP1_C2PMSG_57		0x3b109e4
 +#define MP1_C2PMSG_58		0x3b109e8
@@ -18555,6 +18905,16 @@ index 000000000000..3a3ab91e075f
 +	return ret;
 +}
 +
++static void mp1_start_telemetry(void)
++{
++	struct mp1_msg msg = { .arg = 0x41 };
++	int ret;
++
++	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_StartTelemetryReporting);
++	if (ret)
++		pr_warn("StartTelemetryReporting failed: %d\n", ret);
++}
++
 +/*
 + * At the end of a suspend, if ps5_mp1_s3_prepare() ran: after S3 the SMU
 + * starts over, and after a suspend that failed telemetry is still off.
@@ -18563,16 +18923,13 @@ index 000000000000..3a3ab91e075f
 + */
 +void ps5_mp1_s3_resume(void)
 +{
-+	struct mp1_msg msg = { .arg = 0x41 };
-+	int mode = 0, ret;
++	int mode = 0;
 +
 +	if (!mp1_s3_prepared)
 +		return;
 +	mp1_s3_prepared = false;
 +
-+	ret = mp1fw_sendmsg(&msg, PPSMC_MSG_StartTelemetryReporting);
-+	if (ret)
-+		pr_warn("StartTelemetryReporting failed: %d\n", ret);
++	mp1_start_telemetry();
 +
 +	/* Boot leaves universal mode; restore boost if it was on before. */
 +	ps5_mp1_set_boost(READ_ONCE(mp1_boost_on));
@@ -18585,6 +18942,185 @@ index 000000000000..3a3ab91e075f
 +	if (mp1_viola)
 +		mp1_set_bapm_param_set_all(mp1_viola_bapm_param_set());
 +}
++
++/*
++ * Rail telemetry: for each rail the SMU keeps its power, voltage and current,
++ * and the highest power it has seen, as floats in W, V and A.  soc feeds the
++ * data fabric and memory controllers.  The base PS5 reports only the CPU and
++ * GFX rails.
++ */
++enum { MP1_POWER, MP1_VOLT, MP1_CURR, MP1_PEAK, MP1_RAIL_REGS };
++
++struct mp1_rail {
++	const char *plabel, *vlabel, *ilabel;
++	u32 reg[MP1_RAIL_REGS];
++};
++
++static const struct mp1_rail mp1_rails[] = {
++	{ "Pcpu", "Vcpu", "Icpu", { 0x3b109c8, 0x3b109cc, 0x3b109d0, 0x3b109d4 } },
++	{ "Pgfx", "Vgfx", "Igfx", { 0x3b109b0, 0x3b109b4, 0x3b109b8, 0x3b109bc } },
++	{ "Psoc", "Vsoc", "Isoc", { 0x3b10544, 0x3b10548, 0x3b10550, 0x3b10554 } },
++	{ "Paux", "Vaux", "Iaux", { 0x3b1052c, 0x3b10530, 0x3b10534, 0x3b10538 } },
++};
++
++/*
++ * The SMU updates the telemetry every millisecond: like amdgpu's SMU metrics
++ * table, read it again only once that has passed.
++ */
++static DEFINE_MUTEX(mp1_telemetry_lock);
++static unsigned long mp1_telemetry_time;
++static u32 mp1_telemetry[ARRAY_SIZE(mp1_rails)][MP1_RAIL_REGS];
++
++static int mp1_nr_rails(void)
++{
++	/* model 0x4d is the PS5 Pro */
++	return boot_cpu_data.x86_model == 0x4d ? ARRAY_SIZE(mp1_rails) : 2;
++}
++
++static int mp1_telemetry_update(void)
++{
++	int i, j, ret;
++
++	lockdep_assert_held(&mp1_telemetry_lock);
++
++	if (mp1_telemetry_time &&
++	    !time_after(jiffies, mp1_telemetry_time + msecs_to_jiffies(1)))
++		return 0;
++
++	for (i = 0; i < mp1_nr_rails(); i++) {
++		for (j = 0; j < MP1_RAIL_REGS; j++) {
++			ret = amd_smn_read(0, mp1_rails[i].reg[j],
++					   &mp1_telemetry[i][j]);
++			if (ret)
++				return ret;
++		}
++	}
++	mp1_telemetry_time = jiffies;
++	return 0;
++}
++
++/*
++ * @f, a single-precision float, times @scale.  Anything but a positive
++ * normal float reads as 0: the readings are averages, and those of an idle
++ * GPU decay into denormals.
++ */
++static long mp1_telemetry_value(u32 f, unsigned long scale)
++{
++	int exp = (f >> 23) & 0xff;
++	u64 v;
++
++	if ((f & BIT(31)) || !exp || exp == 0xff)
++		return 0;
++
++	/* f = mantissa * 2^(exp - 150), mantissa below 2^24 */
++	v = ((f & 0x7fffff) | BIT(23)) * (u64)scale;
++	exp -= 150;
++	if (exp >= 0)
++		return exp < 16 ? v << exp : LONG_MAX;
++	return exp > -64 ? v >> -exp : 0;
++}
++
++static int mp1_telemetry_read(int rail, int reg, unsigned long scale,
++			      long *val)
++{
++	int ret;
++
++	guard(mutex)(&mp1_telemetry_lock);
++	ret = mp1_telemetry_update();
++	if (!ret)
++		*val = mp1_telemetry_value(mp1_telemetry[rail][reg], scale);
++	return ret;
++}
++
++/* The sum of all rails, the SoC power amdgpu reports on the PS5 Pro. */
++int ps5_mp1_soc_power(u32 *milliwatts)
++{
++	long sum = 0;
++	int i, ret;
++
++	if (mp1_nr_rails() < ARRAY_SIZE(mp1_rails))
++		return -EOPNOTSUPP;
++
++	guard(mutex)(&mp1_telemetry_lock);
++	ret = mp1_telemetry_update();
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(mp1_rails); i++)
++		sum += mp1_telemetry_value(mp1_telemetry[i][MP1_POWER], MILLI);
++	*milliwatts = sum;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ps5_mp1_soc_power);
++
++static umode_t mp1_hwmon_is_visible(const void *data,
++				    enum hwmon_sensor_types type, u32 attr,
++				    int channel)
++{
++	return channel < mp1_nr_rails() ? 0444 : 0;
++}
++
++static int mp1_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
++			  u32 attr, int channel, long *val)
++{
++	switch (type) {
++	case hwmon_power:
++		return mp1_telemetry_read(channel,
++					  attr == hwmon_power_input_highest ?
++					  MP1_PEAK : MP1_POWER, MICRO, val);
++	case hwmon_in:
++		return mp1_telemetry_read(channel, MP1_VOLT, MILLI, val);
++	case hwmon_curr:
++		return mp1_telemetry_read(channel, MP1_CURR, MILLI, val);
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static int mp1_hwmon_read_string(struct device *dev,
++				 enum hwmon_sensor_types type, u32 attr,
++				 int channel, const char **str)
++{
++	const struct mp1_rail *rail = &mp1_rails[channel];
++
++	switch (type) {
++	case hwmon_power:
++		*str = rail->plabel;
++		return 0;
++	case hwmon_in:
++		*str = rail->vlabel;
++		return 0;
++	case hwmon_curr:
++		*str = rail->ilabel;
++		return 0;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static const struct hwmon_ops mp1_hwmon_ops = {
++	.is_visible = mp1_hwmon_is_visible,
++	.read = mp1_hwmon_read,
++	.read_string = mp1_hwmon_read_string,
++};
++
++#define MP1_HWMON_P	(HWMON_P_INPUT | HWMON_P_INPUT_HIGHEST | HWMON_P_LABEL)
++#define MP1_HWMON_I	(HWMON_I_INPUT | HWMON_I_LABEL)
++#define MP1_HWMON_C	(HWMON_C_INPUT | HWMON_C_LABEL)
++
++static const struct hwmon_channel_info * const mp1_hwmon_info[] = {
++	HWMON_CHANNEL_INFO(power, MP1_HWMON_P, MP1_HWMON_P, MP1_HWMON_P, MP1_HWMON_P),
++	HWMON_CHANNEL_INFO(in, MP1_HWMON_I, MP1_HWMON_I, MP1_HWMON_I, MP1_HWMON_I),
++	HWMON_CHANNEL_INFO(curr, MP1_HWMON_C, MP1_HWMON_C, MP1_HWMON_C, MP1_HWMON_C),
++	NULL
++};
++
++static const struct hwmon_chip_info mp1_hwmon_chip = {
++	.ops = &mp1_hwmon_ops,
++	.info = mp1_hwmon_info,
++};
++
++static struct device *mp1_hwmon;
 +
 +static long mp1_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 +{
@@ -18633,6 +19169,14 @@ index 000000000000..3a3ab91e075f
 +
 +	mp1_universal_mode_exit();
 +
++	/*
++	 * Telemetry is off after a kexec through rest mode, which starts the
++	 * SMU over, and on the base PS5 after a cold boot: the CPU voltage
++	 * then reads 0.
++	 */
++	if (!pcirc_smn_read(MP1_C2PMSG_51))
++		mp1_start_telemetry();
++
 +	pr_info("Set BAPM params\n");
 +	mp1_get_wc_cpu(&mode);
 +	if (mode != 1) {
@@ -18644,11 +19188,21 @@ index 000000000000..3a3ab91e075f
 +	if (ret)
 +		return ret;
 +
++	mp1_hwmon = hwmon_device_register_with_info(mp1_misc_device.this_device,
++						    "ps5_power", NULL,
++						    &mp1_hwmon_chip, NULL);
++	if (IS_ERR(mp1_hwmon)) {
++		pr_warn("no power sensors: %pe\n", mp1_hwmon);
++		mp1_hwmon = NULL;
++	}
++
 +	return 0;
 +}
 +
 +static void __exit mp1_exit(void)
 +{
++	if (mp1_hwmon)
++		hwmon_device_unregister(mp1_hwmon);
 +	misc_deregister(&mp1_misc_device);
 +	mp1_universal_mode_exit();
 +}
@@ -26774,10 +27328,10 @@ index 63774ae2bf71..3806c533892c 100644
  #define PCI_VENDOR_ID_WINBOND2		0x1050
 diff --git a/include/linux/ps5.h b/include/linux/ps5.h
 new file mode 100755
-index 000000000000..a914c1143f80
+index 000000000000..2d2f88c972ed
 --- /dev/null
 +++ b/include/linux/ps5.h
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,342 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +
 +#ifndef _LINUX_PS5_H
@@ -27077,6 +27631,7 @@ index 000000000000..a914c1143f80
 +int ps5_mp1_set_boost(bool on);
 +bool ps5_mp1_boost_enabled(void);
 +unsigned int ps5_mp1_gfxclk_seq(void);
++int ps5_mp1_soc_power(u32 *milliwatts);
 +
 +/* MP3's command ring (SMN registers) and display TA commands */
 +#define PS5_MP3_RING_CTL	0x5210a00
