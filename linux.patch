@@ -361,10 +361,10 @@ index 000000000000..5263181876f8
 +obj-$(CONFIG_X86_PS5) += ps5.o
 diff --git a/arch/x86/platform/ps5/ps5.c b/arch/x86/platform/ps5/ps5.c
 new file mode 100644
-index 000000000000..03ebeb2a37e0
+index 000000000000..16786adf333d
 --- /dev/null
 +++ b/arch/x86/platform/ps5/ps5.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,125 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +
 +#include <linux/acpi.h>
@@ -421,6 +421,13 @@ index 000000000000..03ebeb2a37e0
 +	x86_platform.get_wallclock = ps5_get_wallclock;
 +	x86_platform.set_wallclock = ps5_set_wallclock;
 +	x86_platform.legacy.rtc = 0;
++
++	/*
++	 * There is no HPET or ACPI PM timer to check the TSC against.  Without
++	 * this the TSC never qualifies for high resolution timers, and the tick
++	 * never stops.
++	 */
++	setup_force_cpu_cap(X86_FEATURE_TSC_RELIABLE);
 +
 +	machine_ops.restart = ps5_restart;
 +	machine_ops.power_off = ps5_power_off;
@@ -598,36 +605,6 @@ index ed2162a97bd2..2d3777adebfa 100644
  	if (acpi_gsi_to_irq(gsi, &irq) < 0) {
  		pr_err("SCI (ACPI GSI %d) not registered\n", gsi);
  		return AE_OK;
-diff --git a/drivers/acpi/processor_idle.c b/drivers/acpi/processor_idle.c
-index e113bcbbb882..3689082d3bc7 100644
---- a/drivers/acpi/processor_idle.c
-+++ b/drivers/acpi/processor_idle.c
-@@ -36,6 +36,9 @@
- #include <asm/apic.h>
- #include <asm/cpu.h>
- #endif
-+#ifdef CONFIG_X86_PS5
-+#include <asm/setup.h>
-+#endif
- 
- #define ACPI_IDLE_STATE_START	(IS_ENABLED(CONFIG_ARCH_HAS_CPU_RELAX) ? 1 : 0)
- 
-@@ -822,6 +825,15 @@ static void acpi_processor_setup_cstates(struct acpi_processor *pr)
- static inline void acpi_processor_update_max_cstate(void)
- {
- 	dmi_check_system(processor_power_dmi_table);
-+#ifdef CONFIG_X86_PS5
-+	/* No DMI on the PS5. Its C2, core power-off, saves no measurable power. */
-+	if (boot_params.hdr.hardware_subarch == X86_SUBARCH_PS5 &&
-+	    max_cstate <= ACPI_PROCESSOR_MAX_POWER) {
-+		pr_notice("PS5 detected - limiting to C1 max_cstate. Override with \"processor.max_cstate=%d\"\n",
-+			  ACPI_PROCESSOR_MAX_POWER + 1);
-+		max_cstate = 1;
-+	}
-+#endif
- 	max_cstate = acpi_processor_cstate_check(max_cstate);
- 	if (max_cstate < ACPI_C_STATES_MAX)
- 		pr_notice("processor limited to max C-state %d\n", max_cstate);
 diff --git a/drivers/ata/Kconfig b/drivers/ata/Kconfig
 index 8ef9398b704f..2df414017e17 100644
 --- a/drivers/ata/Kconfig
@@ -26475,7 +26452,7 @@ index 174580c1281a..87d0ec62b3d1 100644
  obj-$(CONFIG_USB_XHCI_PCI_RENESAS)	+= xhci-pci-renesas.o
  obj-$(CONFIG_USB_XHCI_PLATFORM) += xhci-plat-hcd.o
 diff --git a/drivers/usb/host/xhci-pci.c b/drivers/usb/host/xhci-pci.c
-index b407676808fc..c4a9f97587db 100644
+index b407676808fc..24fb410c66ee 100644
 --- a/drivers/usb/host/xhci-pci.c
 +++ b/drivers/usb/host/xhci-pci.c
 @@ -19,6 +19,7 @@
@@ -26537,14 +26514,12 @@ index b407676808fc..c4a9f97587db 100644
  		pm_runtime_get(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_allow(&dev->dev);
-@@ -730,9 +752,15 @@ void xhci_pci_remove(struct pci_dev *dev)
+@@ -730,9 +752,13 @@ void xhci_pci_remove(struct pci_dev *dev)
  	xhci = hcd_to_xhci(pci_get_drvdata(dev));
  	set_power_d3 = xhci->quirks & XHCI_SPURIOUS_WAKEUP;
  
-+	if(xhci->quirks & XHCI_PS5_SALINA_PHY) {
-+		salina_stop_xhci_poller();
++	if (xhci->quirks & XHCI_PS5_SALINA_PHY)
 +		xhci_salina_exit();
-+	}
 +
  	xhci->xhc_state |= XHCI_STATE_REMOVING;
  
@@ -26554,56 +26529,34 @@ index b407676808fc..c4a9f97587db 100644
  		pm_runtime_put(&dev->dev);
  	else if (xhci->quirks & XHCI_DEFAULT_PM_RUNTIME_ALLOW)
  		pm_runtime_forbid(&dev->dev);
-@@ -843,7 +871,13 @@ static int xhci_pci_suspend(struct usb_hcd *hcd, bool do_wakeup)
- 	if (xhci->quirks & XHCI_DISABLE_SPARSE)
- 		xhci_sparse_control_quirk(hcd);
- 
-+	/* The Salina event poller must not run on a suspended controller. */
-+	if (xhci->quirks & XHCI_PS5_SALINA_PHY)
-+		salina_stop_xhci_poller();
-+
- 	ret = xhci_suspend(xhci, do_wakeup);
-+	if (ret && (xhci->quirks & XHCI_PS5_SALINA_PHY))
-+		salina_start_xhci_poller(xhci);
- 
- 	/* synchronize irq when using MSI-X */
- 	xhci_msix_sync_irqs(xhci);
-@@ -890,6 +924,34 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
+@@ -890,6 +916,26 @@ static int xhci_pci_resume(struct usb_hcd *hcd, pm_message_t msg)
  	if (xhci->quirks & XHCI_PME_STUCK_QUIRK)
  		xhci_pme_quirk(hcd);
  
-+	if (xhci->quirks & XHCI_PS5_SALINA_PHY) {
-+		int ret;
++	/*
++	 * After rest mode (S3) the Salina USB block was gated and set up again
++	 * by spcie (resume_noirq), with the USB PHY back in reset.  Redo the PHY
++	 * setup and force the full reinit (halt, custom Salina reset, rings,
++	 * run), in the order probe uses.  Only after a firmware (S3) resume, the
++	 * test spcie uses; s2idle and aborted suspends keep Salina powered.  If
++	 * the block could not be set up again, leave the controller alone: an
++	 * access would time out on the Salina bus, and the southbridge powers
++	 * the console off.
++	 */
++	if ((xhci->quirks & XHCI_PS5_SALINA_PHY) &&
++	    (msg.event == PM_EVENT_RESTORE ||
++	     (msg.event == PM_EVENT_RESUME && pm_resume_via_firmware()))) {
++		int ret = xhci_salina_phy_reinit(pdev);
 +
-+		/*
-+		 * After rest mode (S3) the Salina USB block was gated and set up
-+		 * again by spcie (resume_noirq), with the USB PHY back in reset.
-+		 * Redo the PHY setup and force the full reinit (halt, custom
-+		 * Salina reset, rings, run), in the order probe uses.  Only after
-+		 * a firmware (S3) resume, the test spcie uses; s2idle and aborted
-+		 * suspends keep Salina powered.  If the block could not be set up
-+		 * again, leave the controller alone: an access would time out on
-+		 * the Salina bus, and the southbridge powers the console off.
-+		 */
-+		if (msg.event == PM_EVENT_RESTORE ||
-+		    (msg.event == PM_EVENT_RESUME && pm_resume_via_firmware())) {
-+			ret = xhci_salina_phy_reinit(pdev);
-+			if (ret)
-+				return ret;
-+			power_lost = true;
-+		}
-+
-+		ret = xhci_resume(xhci, power_lost, is_auto_resume);
-+
-+		/* A reinit already started it again, otherwise do it here. */
-+		salina_start_xhci_poller(xhci);
-+		return ret;
++		if (ret)
++			return ret;
++		power_lost = true;
 +	}
 +
  	return xhci_resume(xhci, power_lost, is_auto_resume);
  }
  
-@@ -962,6 +1024,7 @@ static const struct pci_device_id pci_ids[] = {
+@@ -962,6 +1008,7 @@ static const struct pci_device_id pci_ids[] = {
  	/* handle any USB 3.0 xHCI controller */
  	{ PCI_DEVICE_CLASS(PCI_CLASS_SERIAL_USB_XHCI, ~0),
  	},
@@ -26613,10 +26566,10 @@ index b407676808fc..c4a9f97587db 100644
  MODULE_DEVICE_TABLE(pci, pci_ids);
 diff --git a/drivers/usb/host/xhci-ps5.c b/drivers/usb/host/xhci-ps5.c
 new file mode 100644
-index 000000000000..b54d36021e1f
+index 000000000000..4fdb984c3da6
 --- /dev/null
 +++ b/drivers/usb/host/xhci-ps5.c
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,445 @@
 +/*
 +* Playstation 5 Salina XHCI driver helper
 +* Author: https://github.com/c0w-ar
@@ -26629,12 +26582,10 @@ index 000000000000..b54d36021e1f
 +#include <linux/io.h>
 +#include <linux/usb.h>
 +#include <linux/usb/hcd.h>
-+#include <linux/workqueue.h>
 +#include <asm/delay.h>
 +#include "xhci-ps5.h"
 +#include "xhci.h"
 +#include "xhci-trace.h"
-+#include "xhci-ring.h"
 +
 +/* External SPCIE driver functions */
 +extern bool spcie_is_initialized(void);
@@ -26645,7 +26596,6 @@ index 000000000000..b54d36021e1f
 +extern u32 spcie_pervasive0_4000_read(u32 reg);
 +
 +#define SALINA_XHCI_BAR_SIZE            0x140000
-+#define SALINA_POLL_INTERVAL_MS         1
 +
 +struct salina_xhci_dev {
 +	void __iomem *spcie_bar2;
@@ -26655,12 +26605,6 @@ index 000000000000..b54d36021e1f
 +};
 +static struct salina_xhci_dev salina_xhci;
 +
-+struct salina_xhci_poller {
-+    struct xhci_hcd *xhci;
-+    struct delayed_work work;
-+    bool running;
-+};
-+static struct salina_xhci_poller salina_poll;
 +
 +static int dev_ioremap_bar(struct pci_dev *dev, int bar_nr, resource_size_t min_size, void __iomem **bar) {
 +    resource_size_t start = pci_resource_start(dev, bar_nr);
@@ -27071,108 +27015,12 @@ index 000000000000..b54d36021e1f
 +{
 +    unmap_bar();
 +}
-+
-+static bool ring_has_event_pending(struct xhci_ring *ring)
-+{
-+	struct xhci_segment *seg;
-+	u32 idx;
-+	u32 ccs;
-+
-+	if (!ring || !ring->deq_seg || !ring->dequeue)
-+		return false;
-+
-+	seg = ring->deq_seg;
-+	idx = ring->dequeue - ring->deq_seg->trbs;
-+	ccs = ring->cycle_state;
-+
-+	if (idx >= TRBS_PER_SEGMENT)
-+		return false;
-+
-+	u32 trb_cycle = le32_to_cpu(seg->trbs[idx].generic.field[3]) & TRB_CYCLE;
-+	return trb_cycle == ccs;
-+}
-+
-+static void salina_xhci_poll_fn(struct work_struct *w)
-+{
-+    struct salina_xhci_poller *p =
-+        container_of(w, struct salina_xhci_poller, work.work);
-+    struct xhci_hcd *xhci = p->xhci;
-+    struct xhci_ring *er;
-+	unsigned long flags;
-+
-+    if (!p->running || !xhci)
-+        return;
-+
-+    er = xhci->interrupters[0]->event_ring;
-+    if (!er)
-+        goto resched;
-+
-+    if (!spin_trylock_irqsave(&xhci->lock, flags)) {
-+        pr_debug("Salina poller: lock busy, rescheduling\n");
-+        goto resched;
-+    }
-+
-+    u32 status = readl(&xhci->op_regs->status);
-+    if (status == ~(u32)0) {
-+        xhci_hc_died(xhci);
-+        goto unlock;
-+    }
-+
-+    if (status & STS_HCE) {
-+        xhci_warn(xhci, "WARNING: Host Controller Error\n");
-+        xhci_halt(xhci);
-+        goto unlock;
-+    }
-+
-+    if (status & STS_FATAL) {
-+        xhci_warn(xhci, "WARNING: Host System Error\n");
-+        xhci_halt(xhci);
-+        goto unlock;
-+    }
-+
-+    if (ring_has_event_pending(er)) {
-+        xhci_handle_events(xhci, xhci->interrupters[0], false);
-+    }
-+
-+unlock:
-+    spin_unlock_irqrestore(&xhci->lock, flags);
-+
-+resched:
-+    schedule_delayed_work(&p->work,
-+        msecs_to_jiffies(SALINA_POLL_INTERVAL_MS));
-+}
-+
-+void salina_start_xhci_poller(struct xhci_hcd *xhci)
-+{
-+    if (salina_poll.running)
-+		return;
-+
-+    memset(&salina_poll, 0, sizeof(salina_poll));
-+    salina_poll.xhci = xhci;
-+    salina_poll.running = true;
-+
-+    INIT_DELAYED_WORK(&salina_poll.work, salina_xhci_poll_fn);
-+
-+    schedule_delayed_work(&salina_poll.work,
-+                  msecs_to_jiffies(SALINA_POLL_INTERVAL_MS));
-+
-+    xhci_info(xhci, "Salina: software IRQ poller enabled\n");
-+}
-+
-+void salina_stop_xhci_poller(void)
-+{
-+    if (!salina_poll.running)
-+		return;
-+    cancel_delayed_work_sync(&salina_poll.work);
-+    salina_poll.running = false;
-+    salina_poll.xhci = NULL;
-+}
 diff --git a/drivers/usb/host/xhci-ps5.h b/drivers/usb/host/xhci-ps5.h
 new file mode 100755
-index 000000000000..91e481322c75
+index 000000000000..922462c2f27d
 --- /dev/null
 +++ b/drivers/usb/host/xhci-ps5.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,7 @@
 +#include <linux/pci.h>
 +#include "xhci.h"
 +
@@ -27180,62 +27028,8 @@ index 000000000000..91e481322c75
 +int xhci_salina_init(struct pci_dev *pdev);
 +int xhci_salina_phy_reinit(struct pci_dev *pdev);
 +void xhci_salina_exit(void);
-+
-+void salina_start_xhci_poller(struct xhci_hcd *xhci);
-+void salina_stop_xhci_poller(void);
-\ No newline at end of file
-diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
-index 2a8585581aa8..ef5875ce2768 100644
---- a/drivers/usb/host/xhci-ring.c
-+++ b/drivers/usb/host/xhci-ring.c
-@@ -61,6 +61,8 @@
- 
- #include "xhci.h"
- #include "xhci-trace.h"
-+#include "xhci-ring.h"
-+#include "xhci-ps5.h"
- 
- static int queue_command(struct xhci_hcd *xhci, struct xhci_command *cmd,
- 			 u32 field1, u32 field2,
-@@ -3140,12 +3142,13 @@ static void xhci_clear_interrupt_pending(struct xhci_interrupter *ir)
-  * Handle all OS-owned events on an interrupter event ring. It may drop
-  * and reacquire xhci->lock between event processing.
-  */
--static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
-+int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir,
- 			      bool skip_events)
- {
- 	int event_loop = 0;
- 	int err = 0;
- 	u64 temp;
-+	unsigned int iters = 0;
- 
- 	xhci_clear_interrupt_pending(ir);
- 
-@@ -3188,6 +3191,11 @@ static int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir
- 
- 		if (err)
- 			break;
-+
-+		/* Salina: leave the rest of a long burst to the next poll. */
-+		if ((xhci->quirks & XHCI_PS5_SALINA_PHY) &&
-+		    ++iters >= ir->event_ring->num_segs * TRBS_PER_SEGMENT)
-+			break;
- 	}
- 
- 	xhci_update_erst_dequeue(xhci, ir, true);
-diff --git a/drivers/usb/host/xhci-ring.h b/drivers/usb/host/xhci-ring.h
-new file mode 100755
-index 000000000000..193ac03a3074
---- /dev/null
-+++ b/drivers/usb/host/xhci-ring.h
-@@ -0,0 +1,4 @@
-+#include "xhci.h"
-+
-+dma_addr_t xhci_trb_virt_to_dma(struct xhci_segment *seg, union xhci_trb *trb);
-+int xhci_handle_events(struct xhci_hcd *xhci, struct xhci_interrupter *ir, bool skip_events);
 diff --git a/drivers/usb/host/xhci.c b/drivers/usb/host/xhci.c
-index c5000b82b107..9dcf549fbb0a 100644
+index c5000b82b107..3a8469392e98 100644
 --- a/drivers/usb/host/xhci.c
 +++ b/drivers/usb/host/xhci.c
 @@ -27,6 +27,7 @@
@@ -27257,17 +27051,16 @@ index c5000b82b107..9dcf549fbb0a 100644
  	state = readl(&xhci->op_regs->status);
  
  	if (state == ~(u32)0) {
-@@ -609,6 +614,10 @@ static int xhci_run_finished(struct xhci_hcd *xhci)
+@@ -635,7 +640,8 @@ int xhci_run(struct usb_hcd *hcd)
+ 	 */
  
- 	spin_unlock_irqrestore(&xhci->lock, flags);
+ 	hcd->uses_new_polling = 1;
+-	if (hcd->msi_enabled)
++	/* Salina does not clear the pending bit when it sends the MSI. */
++	if (hcd->msi_enabled && !(xhci->quirks & XHCI_PS5_SALINA_PHY))
+ 		ir->ip_autoclear = true;
  
-+	if(xhci->quirks & XHCI_PS5_SALINA_PHY) {
-+		salina_start_xhci_poller(xhci);
-+	}
-+
- 	return 0;
- }
- 
+ 	if (!usb_hcd_is_primary_hcd(hcd))
 diff --git a/drivers/usb/host/xhci.h b/drivers/usb/host/xhci.h
 index c7bfa7f028d3..71877c71cfc0 100644
 --- a/drivers/usb/host/xhci.h
