@@ -8715,7 +8715,7 @@ index 000000000000..119cdcd49a63
 +#endif /* _MTS_H */
 diff --git a/drivers/net/phy/mts/mts_main.c b/drivers/net/phy/mts/mts_main.c
 new file mode 100644
-index 000000000000..4231938d0633
+index 000000000000..edfac46eafb0
 --- /dev/null
 +++ b/drivers/net/phy/mts/mts_main.c
 @@ -0,0 +1,958 @@
@@ -9021,7 +9021,7 @@ index 000000000000..4231938d0633
 +					__vlan_hwaccel_put_tag(skb, htons(ETH_P_8021Q),
 +							       w2 & 0xffff);
 +				skb->protocol = eth_type_trans(skb, dev);
-+				netif_rx(skb);
++				napi_gro_receive(&p->napi, skb);
 +				dev->stats.rx_packets++;
 +				dev->stats.rx_bytes += len;
 +			} else {
