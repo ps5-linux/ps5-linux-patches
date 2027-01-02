@@ -490,6 +490,63 @@ index 000000000000..16786adf333d
 +	}
 +	pr_info("PS5: APU USB/HDMI audio D3 %s\n", allow ? "allowed" : "disabled");
 +}
+diff --git a/block/holder.c b/block/holder.c
+index 267beb3dc7a7..69887c7f356e 100644
+--- a/block/holder.c
++++ b/block/holder.c
+@@ -5,6 +5,7 @@
+ struct bd_holder_disk {
+ 	struct list_head	list;
+ 	struct kobject		*holder_dir;
++	struct block_device	*bdev;
+ 	int			refcnt;
+ };
+ 
+@@ -101,6 +102,7 @@ int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk)
+ 	INIT_LIST_HEAD(&holder->list);
+ 	holder->refcnt = 1;
+ 	holder->holder_dir = bdev->bd_holder_dir;
++	holder->bdev = bdev;
+ 
+ 	ret = add_symlink(disk->slave_dir, bdev_kobj(bdev));
+ 	if (ret)
+@@ -154,3 +156,36 @@ void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk)
+ 	mutex_unlock(&blk_holder_mutex);
+ }
+ EXPORT_SYMBOL_GPL(bd_unlink_disk_holder);
++
++static int disk_uses_device_locked(struct gendisk *disk, struct device *ancestor,
++				   unsigned int depth)
++{
++	struct bd_holder_disk *holder;
++	struct device *dev;
++	int ret, error = 0;
++
++	if (depth == 32)
++		return -ELOOP;
++	for (dev = disk_to_dev(disk); dev; dev = dev->parent)
++		if (dev == ancestor)
++			return 1;
++	list_for_each_entry(holder, &disk->slave_bdevs, list) {
++		ret = disk_uses_device_locked(holder->bdev->bd_disk, ancestor, depth + 1);
++		if (ret > 0)
++			return ret;
++		if (ret < 0)
++			error = ret;
++	}
++	return error;
++}
++
++int disk_uses_device(struct gendisk *disk, struct device *ancestor)
++{
++	int ret;
++
++	mutex_lock(&blk_holder_mutex);
++	ret = disk_uses_device_locked(disk, ancestor, 0);
++	mutex_unlock(&blk_holder_mutex);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(disk_uses_device);
 diff --git a/block/partitions/efi.c b/block/partitions/efi.c
 index b31227a13db0..17f2a9b17626 100644
 --- a/block/partitions/efi.c
@@ -2780,6 +2837,19 @@ index a3f7dabd4955..77f616a11b1c 100644
  /**
   * dmi_name_in_serial - Check if string is in the DMI product serial information
   * @str: string to check for
+diff --git a/drivers/gpu/drm/amd/amdgpu/Makefile b/drivers/gpu/drm/amd/amdgpu/Makefile
+index 105b9dcc19a2..0a65d74a86b6 100644
+--- a/drivers/gpu/drm/amd/amdgpu/Makefile
++++ b/drivers/gpu/drm/amd/amdgpu/Makefile
+@@ -78,6 +78,8 @@ amdgpu-$(CONFIG_PROC_FS) += amdgpu_fdinfo.o
+ 
+ amdgpu-$(CONFIG_PERF_EVENTS) += amdgpu_pmu.o
+ 
++amdgpu-$(CONFIG_X86_PS5) += amdgpu_ps5_sensors.o amdgpu_ps5_reset.o
++
+ # add asic specific block
+ amdgpu-$(CONFIG_DRM_AMDGPU_CIK)+= cik.o cik_ih.o \
+ 	dce_v8_0.o gfx_v7_0.o cik_sdma.o uvd_v4_2.o vce_v2_0.o
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu.h b/drivers/gpu/drm/amd/amdgpu/amdgpu.h
 index a63404adc2d8..84276afb1a43 100644
 --- a/drivers/gpu/drm/amd/amdgpu/amdgpu.h
@@ -4355,6 +4425,120 @@ index 000000000000..3c741446f8f5
 +	kfree(adev->reset_cntl);
 +	adev->reset_cntl = NULL;
 +	return 0;
++}
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c
+new file mode 100644
+index 000000000000..6b97c8599845
+--- /dev/null
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * amdgpu runs without its SMU block on the PS5, so the standard pm sysfs
++ * is never created. Export load, temperature and clock instead.
++ */
++
++#include <linux/hwmon.h>
++#include <linux/hwmon-sysfs.h>
++#include <linux/ps5.h>
++#include <linux/units.h>
++
++#include "amdgpu.h"
++
++static ssize_t ps5_gpu_busy_percent_show(struct device *dev,
++					 struct device_attribute *attr,
++					 char *buf)
++{
++	struct drm_device *ddev = dev_get_drvdata(dev);
++	struct amdgpu_device *adev = drm_to_adev(ddev);
++
++	return sysfs_emit(buf, "%u\n", amdgpu_fence_ps5_busy_percent(adev));
++}
++static DEVICE_ATTR(gpu_busy_percent, 0444, ps5_gpu_busy_percent_show, NULL);
++
++static ssize_t ps5_hwmon_temp1_input_show(struct device *dev,
++					  struct device_attribute *attr,
++					  char *buf)
++{
++	int temp, ret;
++
++	ret = ps5_soc_temp(&temp);
++	if (ret)
++		return ret;
++	return sysfs_emit(buf, "%d\n", temp);
++}
++
++static ssize_t ps5_hwmon_temp1_label_show(struct device *dev,
++					  struct device_attribute *attr,
++					  char *buf)
++{
++	return sysfs_emit(buf, "edge\n");
++}
++
++static ssize_t ps5_hwmon_freq1_input_show(struct device *dev,
++					  struct device_attribute *attr,
++					  char *buf)
++{
++	u32 mhz;
++	int ret;
++
++	ret = ps5_mp1_query_gfxclk(&mhz);
++	if (ret)
++		return ret;
++	return sysfs_emit(buf, "%llu\n", (u64)mhz * HZ_PER_MHZ);
++}
++
++static ssize_t ps5_hwmon_freq1_label_show(struct device *dev,
++					  struct device_attribute *attr,
++					  char *buf)
++{
++	return sysfs_emit(buf, "sclk\n");
++}
++
++static SENSOR_DEVICE_ATTR(temp1_input, 0444, ps5_hwmon_temp1_input_show, NULL, 0);
++static SENSOR_DEVICE_ATTR(temp1_label, 0444, ps5_hwmon_temp1_label_show, NULL, 0);
++static SENSOR_DEVICE_ATTR(freq1_input, 0444, ps5_hwmon_freq1_input_show, NULL, 0);
++static SENSOR_DEVICE_ATTR(freq1_label, 0444, ps5_hwmon_freq1_label_show, NULL, 0);
++
++static struct attribute *ps5_hwmon_attrs[] = {
++	&sensor_dev_attr_temp1_input.dev_attr.attr,
++	&sensor_dev_attr_temp1_label.dev_attr.attr,
++	&sensor_dev_attr_freq1_input.dev_attr.attr,
++	&sensor_dev_attr_freq1_label.dev_attr.attr,
++	NULL
++};
++ATTRIBUTE_GROUPS(ps5_hwmon);
++
++int amdgpu_ps5_sensors_init(struct amdgpu_device *adev)
++{
++	int ret;
++
++	if (!amdgpu_ps5_sensors)
++		return 0;
++
++	ret = device_create_file(adev->dev, &dev_attr_gpu_busy_percent);
++	if (ret)
++		return ret;
++
++	adev->ps5_hwmon = hwmon_device_register_with_groups(adev->dev,
++							    "amdgpu", adev,
++							    ps5_hwmon_groups);
++	if (IS_ERR(adev->ps5_hwmon)) {
++		ret = PTR_ERR(adev->ps5_hwmon);
++		adev->ps5_hwmon = NULL;
++		device_remove_file(adev->dev, &dev_attr_gpu_busy_percent);
++		return ret;
++	}
++	return 0;
++}
++
++void amdgpu_ps5_sensors_fini(struct amdgpu_device *adev)
++{
++	if (!adev->ps5_hwmon)
++		return;
++	hwmon_device_unregister(adev->ps5_hwmon);
++	adev->ps5_hwmon = NULL;
++	device_remove_file(adev->dev, &dev_attr_gpu_busy_percent);
 +}
 diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_reset.c
 index 428c3cbc4a40..6d270c331af9 100644
@@ -6156,6 +6340,102 @@ index 9c8a4fc58aa4..7a18a27df25c 100644
  			   amdgpu_dm_is_freesync_video_mode(&new_crtc_state->mode,
  						  aconnector)) {
  			struct drm_display_mode *high_mode;
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
+index 881c8d1c3cc0..0e25e5aad280 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
+@@ -32,8 +32,14 @@
+ #include <drm/drm_connector.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_plane.h>
++#ifdef CONFIG_X86_PS5
++#include <linux/ps5.h>
++#endif
+ #include "link_service_types.h"
+ #include <drm/drm_writeback.h>
++#ifdef CONFIG_X86_PS5
++#include <linux/ps5.h>
++#endif
+ 
+ /*
+  * This file contains the definition for amdgpu_display_manager
+@@ -350,6 +356,20 @@ struct hpd_rx_irq_offload_work {
+  */
+ struct amdgpu_display_manager {
+ 
++#ifdef CONFIG_X86_PS5
++	struct amdgpu_dm_connector *ps5_usbc_connector;
++	struct delayed_work ps5_usbc_work;
++	struct notifier_block ps5_usbc_notifier;
++	spinlock_t ps5_usbc_work_lock;
++	bool ps5_usbc_running;
++	bool ps5_usbc_configured;
++	bool ps5_usbc_native_hpd;
++	bool ps5_usbc_detected_active;
++	unsigned int ps5_usbc_aux_failures;
++	bool ps5_usbc_rescan;
++	bool ps5_usbc_state_valid;
++	struct ps5_usbc_state ps5_usbc_state;
++#endif
+ 	struct dc *dc;
+ 
+ 	/**
+@@ -742,6 +762,15 @@ struct amdgpu_display_manager {
+ 	 * Buffer info for the boot time crc.
+ 	 */
+ 	struct dm_boot_time_crc_info boot_time_crc_info;
++
++#ifdef CONFIG_X86_PS5
++	struct delayed_work ps5_hotplug_work;
++	struct delayed_work ps5_hdmi_resetup_work;
++	unsigned long ps5_hdmi_resetup_until;
++	unsigned int ps5_hotplug_failures;
++	unsigned int ps5_hotplug_redetects;
++	bool ps5_hdmi_resetup;
++#endif
+ };
+ 
+ enum dsc_clock_force_state {
+@@ -1024,6 +1053,9 @@ enum amdgpu_dm_cursor_mode {
+ 
+ struct dm_crtc_state {
+ 	struct drm_crtc_state base;
++#ifdef CONFIG_X86_PS5
++	int ps5_hdmi_setup_error;
++#endif
+ 	struct dc_stream_state *stream;
+ 
+ 	bool cm_has_degamma;
+@@ -1057,6 +1089,9 @@ struct dm_crtc_state {
+ 	enum amdgpu_dm_cursor_mode cursor_mode;
+ };
+ 
++/* The CRTC destroy callback frees the embedded base directly. */
++static_assert(offsetof(struct dm_crtc_state, base) == 0);
++
+ #define to_dm_crtc_state(x) container_of(x, struct dm_crtc_state, base)
+ 
+ struct dm_atomic_state {
+@@ -1067,9 +1102,19 @@ struct dm_atomic_state {
+ 
+ #define to_dm_atomic_state(x) container_of(x, struct dm_atomic_state, base)
+ 
++struct dm_ps5_recovery;
++
+ struct dm_connector_state {
+ 	struct drm_connector_state base;
+ 
++#ifdef CONFIG_X86_PS5
++	struct ps5_hdmi_plan ps5_hdmi_plan;
++	bool ps5_hdmi_plan_valid;
++	struct dm_ps5_recovery *ps5_hdmi_recovery;
++	u32 ps5_hdmi_attempt;
++	bool ps5_hdmi_recovery_commit;
++#endif
++
+ 	enum amdgpu_rmx_type scaling;
+ 	uint8_t underscan_vborder;
+ 	uint8_t underscan_hborder;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
 index e50c1bc0cad1..cc64ddbf3922 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_connector.c
@@ -6837,102 +7117,6 @@ index e50c1bc0cad1..cc64ddbf3922 100644
  	if (dm_con_state)
  		dm_con_state->freesync_capable = freesync_capable;
  
-diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
-index 881c8d1c3cc0..0e25e5aad280 100644
---- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
-+++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm.h
-@@ -32,8 +32,14 @@
- #include <drm/drm_connector.h>
- #include <drm/drm_crtc.h>
- #include <drm/drm_plane.h>
-+#ifdef CONFIG_X86_PS5
-+#include <linux/ps5.h>
-+#endif
- #include "link_service_types.h"
- #include <drm/drm_writeback.h>
-+#ifdef CONFIG_X86_PS5
-+#include <linux/ps5.h>
-+#endif
- 
- /*
-  * This file contains the definition for amdgpu_display_manager
-@@ -350,6 +356,20 @@ struct hpd_rx_irq_offload_work {
-  */
- struct amdgpu_display_manager {
- 
-+#ifdef CONFIG_X86_PS5
-+	struct amdgpu_dm_connector *ps5_usbc_connector;
-+	struct delayed_work ps5_usbc_work;
-+	struct notifier_block ps5_usbc_notifier;
-+	spinlock_t ps5_usbc_work_lock;
-+	bool ps5_usbc_running;
-+	bool ps5_usbc_configured;
-+	bool ps5_usbc_native_hpd;
-+	bool ps5_usbc_detected_active;
-+	unsigned int ps5_usbc_aux_failures;
-+	bool ps5_usbc_rescan;
-+	bool ps5_usbc_state_valid;
-+	struct ps5_usbc_state ps5_usbc_state;
-+#endif
- 	struct dc *dc;
- 
- 	/**
-@@ -742,6 +762,15 @@ struct amdgpu_display_manager {
- 	 * Buffer info for the boot time crc.
- 	 */
- 	struct dm_boot_time_crc_info boot_time_crc_info;
-+
-+#ifdef CONFIG_X86_PS5
-+	struct delayed_work ps5_hotplug_work;
-+	struct delayed_work ps5_hdmi_resetup_work;
-+	unsigned long ps5_hdmi_resetup_until;
-+	unsigned int ps5_hotplug_failures;
-+	unsigned int ps5_hotplug_redetects;
-+	bool ps5_hdmi_resetup;
-+#endif
- };
- 
- enum dsc_clock_force_state {
-@@ -1024,6 +1053,9 @@ enum amdgpu_dm_cursor_mode {
- 
- struct dm_crtc_state {
- 	struct drm_crtc_state base;
-+#ifdef CONFIG_X86_PS5
-+	int ps5_hdmi_setup_error;
-+#endif
- 	struct dc_stream_state *stream;
- 
- 	bool cm_has_degamma;
-@@ -1057,6 +1089,9 @@ struct dm_crtc_state {
- 	enum amdgpu_dm_cursor_mode cursor_mode;
- };
- 
-+/* The CRTC destroy callback frees the embedded base directly. */
-+static_assert(offsetof(struct dm_crtc_state, base) == 0);
-+
- #define to_dm_crtc_state(x) container_of(x, struct dm_crtc_state, base)
- 
- struct dm_atomic_state {
-@@ -1067,9 +1102,19 @@ struct dm_atomic_state {
- 
- #define to_dm_atomic_state(x) container_of(x, struct dm_atomic_state, base)
- 
-+struct dm_ps5_recovery;
-+
- struct dm_connector_state {
- 	struct drm_connector_state base;
- 
-+#ifdef CONFIG_X86_PS5
-+	struct ps5_hdmi_plan ps5_hdmi_plan;
-+	bool ps5_hdmi_plan_valid;
-+	struct dm_ps5_recovery *ps5_hdmi_recovery;
-+	u32 ps5_hdmi_attempt;
-+	bool ps5_hdmi_recovery_commit;
-+#endif
-+
- 	enum amdgpu_rmx_type scaling;
- 	uint8_t underscan_vborder;
- 	uint8_t underscan_hborder;
 diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
 index a51cf46d0e44..49eafb51fa6d 100644
 --- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_freesync.c
@@ -7536,6 +7720,626 @@ index 74a8735168aa..ec2cf04e56f8 100644
  
  		if (dc_link->irq_source_hpd != DC_IRQ_SOURCE_INVALID) {
  			int_params.int_context = INTERRUPT_LOW_IRQ_CONTEXT;
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
+index a2b8f7033616..483a86fa02d5 100644
+--- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
+@@ -51,7 +51,6 @@
+ static const uint32_t rgb_formats[] = {
+ 	DRM_FORMAT_XRGB8888,
+ 	DRM_FORMAT_ARGB8888,
+-	DRM_FORMAT_RGBA8888,
+ 	DRM_FORMAT_XRGB2101010,
+ 	DRM_FORMAT_XBGR2101010,
+ 	DRM_FORMAT_ARGB2101010,
+@@ -68,7 +67,6 @@ static const uint32_t rgb_formats[] = {
+ static const uint32_t overlay_formats[] = {
+ 	DRM_FORMAT_XRGB8888,
+ 	DRM_FORMAT_ARGB8888,
+-	DRM_FORMAT_RGBA8888,
+ 	DRM_FORMAT_XBGR8888,
+ 	DRM_FORMAT_ABGR8888,
+ 	DRM_FORMAT_RGB565,
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc
+new file mode 100644
+index 000000000000..595f7f7aeab2
+--- /dev/null
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc
+@@ -0,0 +1,184 @@
++/* SPDX-License-Identifier: MIT */
++
++/* All modeset locks are held; the duplicate retains the request's DRM blobs. */
++static int dm_ps5_commit_mode(struct drm_connector *connector,
++			      const struct drm_display_mode *mode,
++			      struct dm_ps5_recovery *recovery, bool *candidate_rejected)
++{
++	struct drm_device *dev = connector->dev;
++	struct drm_crtc *crtc = connector->state->crtc;
++	struct drm_atomic_commit *state;
++	struct drm_connector_state *conn_state;
++	struct dm_connector_state *conn;
++	struct drm_crtc_state *crtc_state;
++	struct drm_plane_state *plane_state;
++	int ret;
++
++	*candidate_rejected = false;
++	state = drm_atomic_commit_alloc(dev);
++	if (!state)
++		return -ENOMEM;
++	state->acquire_ctx = dev->mode_config.acquire_ctx;
++	conn_state = drm_atomic_get_connector_state(state, connector);
++	ret = PTR_ERR_OR_ZERO(conn_state);
++	if (ret)
++		goto out;
++	conn = to_dm_connector_state(conn_state);
++	conn->ps5_hdmi_recovery_commit = true;
++	conn->ps5_hdmi_attempt = dm_ps5_recovery_reserve(recovery, mode);
++	if (!conn->ps5_hdmi_attempt) {
++		ret = -ECANCELED;
++		goto out;
++	}
++	crtc_state = drm_atomic_get_crtc_state(state, crtc);
++	ret = PTR_ERR_OR_ZERO(crtc_state);
++	if (ret)
++		goto out;
++	ret = drm_atomic_set_mode_for_crtc(crtc_state, mode);
++	if (ret)
++		goto out;
++	crtc_state->mode_changed = true;
++	plane_state = drm_atomic_get_plane_state(state, crtc->primary);
++	ret = PTR_ERR_OR_ZERO(plane_state);
++	if (ret)
++		goto out;
++	/* DRM validates the whole request before calling the setup path. */
++	ret = drm_atomic_commit(state);
++	if (ret == -EINVAL || ret == -ERANGE || ret == -ENOSPC || ret == -EOPNOTSUPP) {
++		dm_ps5_recovery_reject(recovery, mode,
++			conn->ps5_hdmi_plan_valid &&
++			drm_mode_equal(mode, &conn->ps5_hdmi_plan.mode) ?
++			&conn->ps5_hdmi_plan : NULL);
++		*candidate_rejected = true;
++	}
++out:
++	drm_atomic_commit_put(state);
++	return ret;
++}
++
++void dm_ps5_frl_fallback_work_func(struct work_struct *work)
++{
++	struct drm_device *dev = READ_ONCE(ps5_frl_fallback_dev);
++	struct drm_connector_list_iter iter;
++	struct drm_connector *connector;
++	unsigned long pending;
++	bool changed = false, retry = false;
++
++	if (!dev)
++		return;
++	drm_modeset_lock_all(dev);
++	pending = xchg(&ps5_frl_fallback_crtcs, 0);
++	drm_connector_list_iter_begin(dev, &iter);
++	drm_for_each_connector_iter(connector, &iter) {
++		struct dm_ps5_recovery *recovery;
++		struct dm_connector_state *conn;
++		struct drm_crtc *crtc;
++		struct ps5_hdmi_recovery_status status;
++		enum dm_ps5_recovery_state result;
++		unsigned long flags;
++		unsigned int checked;
++		u32 generation;
++
++		if (!dm_ps5_is_hdmi_connector(connector) || !connector->state ||
++		    !connector->state->crtc)
++			continue;
++		crtc = connector->state->crtc;
++		if (!(pending & BIT(drm_crtc_index(crtc))))
++			continue;
++		conn = to_dm_connector_state(connector->state);
++		recovery = conn->ps5_hdmi_recovery;
++		if (!recovery)
++			continue;
++		dm_ps5_recovery_get(recovery);
++		generation = ps5_hdmi_connection_generation();
++		spin_lock_irqsave(&recovery->lock, flags);
++		if (connector->status != connector_status_connected || !crtc->state->active ||
++		    recovery->status.generation != generation)
++			recovery->state = PS5_HDMI_CANCELLED;
++		spin_unlock_irqrestore(&recovery->lock, flags);
++		/* Each permanent rejection advances without a delayed work round trip. */
++		for (checked = 0; checked < PS5_HDMI_RECOVERY_ATTEMPTS; checked++) {
++			const struct drm_display_mode *mode, *best = NULL;
++			bool rejected;
++			int ret;
++
++			spin_lock_irqsave(&recovery->lock, flags);
++			ret = recovery->state == PS5_HDMI_FAILED;
++			spin_unlock_irqrestore(&recovery->lock, flags);
++			if (!ret || connector->state->crtc != crtc ||
++			    to_dm_connector_state(connector->state)->ps5_hdmi_recovery != recovery)
++				break;
++			/* After a failed cleanup the plan withholds FRL, so retries use TMDS. */
++			mode = &crtc->state->mode;
++			if (dm_ps5_recovery_keep_mode(recovery, mode))
++				best = mode;
++			if (!best) {
++				list_for_each_entry(mode, &connector->modes, head) {
++					if (mode->hdisplay != recovery->requested.hdisplay ||
++					    mode->vdisplay != recovery->requested.vdisplay ||
++					    mode->flags & DRM_MODE_FLAG_INTERLACE ||
++					    dm_ps5_mode_millihz(mode) > recovery->status.requested_millihz ||
++					    dm_ps5_recovery_mode_rejected(recovery, mode) ||
++					    (!ps5_hdmi_recovery_enabled() && isHdmiFrlTiming(mode)) ||
++					    !isHdmiModeValid(mode, &connector->display_info, amdgpu_force_1080p))
++						continue;
++					if (!best || dm_ps5_mode_millihz(mode) > dm_ps5_mode_millihz(best))
++						best = mode;
++				}
++			}
++			if (!best) {
++				spin_lock_irqsave(&recovery->lock, flags);
++				recovery->state = PS5_HDMI_EXHAUSTED;
++				spin_unlock_irqrestore(&recovery->lock, flags);
++				break;
++			}
++			ret = dm_ps5_commit_mode(connector, best, recovery, &rejected);
++			changed = true;
++			spin_lock_irqsave(&recovery->lock, flags);
++			if (ret && (recovery->state == PS5_HDMI_RUNNING ||
++				    recovery->state == PS5_HDMI_FAILED)) {
++				recovery->status.error = ret;
++				if (recovery->state == PS5_HDMI_RUNNING)
++					recovery->state = PS5_HDMI_FAILED;
++			}
++			if (ret == -EAGAIN || ret == -ENOMEM || ret == -EBUSY || ret == -EDEADLK) {
++				if (++recovery->transient_retries <= PS5_HDMI_TRANSIENT_RETRIES) {
++					set_bit(drm_crtc_index(crtc), &ps5_frl_fallback_crtcs);
++					retry = true;
++				} else {
++					recovery->state = PS5_HDMI_EXHAUSTED;
++				}
++			} else {
++				recovery->transient_retries = 0;
++				if (ret && !rejected && recovery->state == PS5_HDMI_FAILED)
++					recovery->state = PS5_HDMI_EXHAUSTED;
++			}
++			spin_unlock_irqrestore(&recovery->lock, flags);
++			if (ret && !rejected)
++				break;
++		}
++		dm_ps5_recovery_report(recovery);
++		spin_lock_irqsave(&recovery->lock, flags);
++		status = recovery->status;
++		result = recovery->state;
++		spin_unlock_irqrestore(&recovery->lock, flags);
++		if (result == PS5_HDMI_EXHAUSTED)
++			drm_warn(dev, "PS5: HDMI recovery stopped after %u attempts, error %d\n",
++				 status.attempts, status.error);
++		else if (result == PS5_HDMI_READY)
++			drm_info(dev, "PS5: HDMI recovered at %ux%u@%u.%03u after %u attempts\n",
++				 status.actual_width, status.actual_height,
++				 status.actual_millihz / 1000, status.actual_millihz % 1000,
++				 status.attempts);
++		if (result != PS5_HDMI_FAILED && result != PS5_HDMI_RUNNING &&
++		    to_dm_connector_state(connector->state)->ps5_hdmi_recovery == recovery)
++			clear_bit(drm_crtc_index(crtc), &ps5_frl_fallback_crtcs);
++		dm_ps5_recovery_put(recovery);
++	}
++	drm_connector_list_iter_end(&iter);
++	drm_modeset_unlock_all(dev);
++	if (retry)
++		mod_delayed_work(system_dfl_wq, &ps5_frl_fallback_work, msecs_to_jiffies(100));
++	if (changed)
++		drm_kms_helper_hotplug_event(dev);
++}
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h
+new file mode 100644
+index 000000000000..ca03ae521b25
+--- /dev/null
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef AMDGPU_DM_PS5_HDMI_RECOVERY_H
++#define AMDGPU_DM_PS5_HDMI_RECOVERY_H
++
++#include <linux/hdmi.h>
++#include <linux/spinlock.h>
++#include <linux/workqueue.h>
++#include <drm/drm_connector.h>
++
++#define PS5_HDMI_RECOVERY_ATTEMPTS 16
++#define PS5_HDMI_RECOVERY_MS 12000
++#define PS5_HDMI_TRANSIENT_RETRIES 2
++
++enum dm_ps5_recovery_state {
++	PS5_HDMI_PENDING,
++	PS5_HDMI_RUNNING,
++	PS5_HDMI_FAILED,
++	PS5_HDMI_READY,
++	PS5_HDMI_EXHAUSTED,
++	PS5_HDMI_CANCELLED,
++};
++
++struct dm_ps5_rejected_mode {
++	struct drm_display_mode mode;
++	u16 formats;
++	bool all;
++};
++
++/* Shared only by atomic states belonging to the same display request. */
++struct dm_ps5_recovery {
++	struct kref ref;
++	/* Protects attempt results, exclusions and diagnostic snapshots. */
++	spinlock_t lock;
++	struct drm_display_mode requested;
++	struct drm_display_mode candidate;
++	struct dm_ps5_rejected_mode rejected[PS5_HDMI_RECOVERY_ATTEMPTS];
++	struct ps5_hdmi_recovery_status status;
++	unsigned long deadline;
++	struct hdr_output_metadata metadata;
++	bool hdr;
++	u32 colorspace;
++	u32 broadcast_rgb;
++	unsigned int max_bpc;
++	unsigned int attempts;
++	unsigned int transient_retries;
++	unsigned int tmds_retries;
++	unsigned int rejected_count;
++	bool fixed_retry_used;
++	bool fixed_retry_pending;
++	enum dm_ps5_recovery_state state;
++};
++
++/* EOTF 0 is SDR, not an HDR request. */
++static inline bool dm_ps5_hdr_requested(const struct drm_connector_state *state)
++{
++	const struct drm_property_blob *blob = state->hdr_output_metadata;
++	const struct hdr_output_metadata *metadata;
++
++	if (!blob)
++		return false;
++	if (blob->length != sizeof(*metadata))
++		return true;
++	metadata = blob->data;
++	return metadata->hdmi_metadata_type1.eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
++}
++
++#define PS5_HDMI_RESETUP_WINDOW_MS	10000
++#define PS5_HDMI_RESETUP_DELAY_MS	500
++#define PS5_HOTPLUG_RETRIES		3
++#define PS5_HOTPLUG_BACKOFF_MS		5000
++#define PS5_HOTPLUG_BACKOFF_MAX_MS	60000
++/* Polls of the bridge's HPD while it reports a sink amdgpu doesn't see. */
++#define PS5_HOTPLUG_REDETECT_MS		100
++#define PS5_HOTPLUG_REDETECTS		50
++
++struct amdgpu_display_manager;
++struct dc_crtc_timing;
++struct dc_stream_state;
++struct dm_connector_state;
++struct drm_device;
++struct work_struct;
++
++extern struct delayed_work ps5_frl_fallback_work;
++extern struct drm_device *ps5_frl_fallback_dev;
++extern unsigned long ps5_frl_fallback_crtcs;
++
++void amdgpu_dm_ps5_usbc_init(struct amdgpu_display_manager *dm);
++void amdgpu_dm_ps5_usbc_fini(struct amdgpu_display_manager *dm);
++void amdgpu_dm_ps5_usbc_start(struct amdgpu_display_manager *dm);
++void amdgpu_dm_ps5_usbc_stop(struct amdgpu_display_manager *dm);
++int amdgpu_dm_ps5_usbc_configure(struct amdgpu_display_manager *dm);
++void dm_ps5_hotplug_handler(void *data);
++void dm_ps5_unplug_handler(void *data);
++void dm_ps5_hotplug_work_func(struct work_struct *work);
++
++bool dm_ps5_is_hdmi_connector(struct drm_connector *connector);
++bool dm_ps5_hdmi_phantom(struct amdgpu_display_manager *dm);
++void dm_ps5_set_hdr_config(const struct drm_connector_state *state);
++bool dm_ps5_recovery_start(struct dm_connector_state *conn);
++void dm_ps5_recovery_complete(struct dm_connector_state *conn,
++			      const struct dc_stream_state *stream, int error,
++			      const struct ps5_hdmi_setup_result *result);
++void dm_ps5_hdmi_resetup_work_func(struct work_struct *work);
++void dm_ps5_frl_fallback_work_func(struct work_struct *work);
++
++void dm_ps5_mode_from_timing(const struct dc_crtc_timing *timing,
++			     struct drm_display_mode *mode);
++
++#endif
+diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc
+new file mode 100644
+index 000000000000..6ab4f0448f1e
+--- /dev/null
++++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc
+@@ -0,0 +1,289 @@
++/* SPDX-License-Identifier: MIT */
++
++static void dm_ps5_recovery_release(struct kref *ref)
++{
++	kfree(container_of(ref, struct dm_ps5_recovery, ref));
++}
++
++static void dm_ps5_recovery_get(struct dm_ps5_recovery *recovery)
++{
++	if (recovery)
++		kref_get(&recovery->ref);
++}
++
++static void dm_ps5_recovery_put(struct dm_ps5_recovery *recovery)
++{
++	if (recovery)
++		kref_put(&recovery->ref, dm_ps5_recovery_release);
++}
++
++static u32 dm_ps5_mode_millihz(const struct drm_display_mode *mode)
++{
++	if (mode->clock <= 0 || mode->htotal <= 0 || mode->vtotal <= 0)
++		return 0;
++	return div64_u64((u64)mode->clock * 1000000,
++			 (u64)mode->htotal * mode->vtotal);
++}
++
++static u16 dm_ps5_recovery_bit(const struct ps5_hdmi_plan *plan)
++{
++	if (plan->config.format > PS5_HDMI_420 ||
++	    (plan->config.bpc != 8 && plan->config.bpc != 10 && plan->config.bpc != 12))
++		return 0;
++	return BIT(plan->config.format * 3 + (plan->config.bpc - 8) / 2);
++}
++
++static u16 dm_ps5_recovery_mask(const struct drm_connector_state *state,
++			       const struct drm_display_mode *mode)
++{
++	const struct dm_connector_state *conn = to_dm_connector_state(state);
++	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
++	unsigned long flags;
++	unsigned int i;
++	u16 mask = 0;
++
++	if (!recovery || !conn->ps5_hdmi_recovery_commit)
++		return 0;
++	spin_lock_irqsave(&recovery->lock, flags);
++	for (i = 0; i < recovery->rejected_count; i++) {
++		if (drm_mode_equal(mode, &recovery->rejected[i].mode))
++			mask |= recovery->rejected[i].formats;
++	}
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	return mask;
++}
++
++static bool dm_ps5_recovery_mode_rejected(struct dm_ps5_recovery *recovery,
++					const struct drm_display_mode *mode)
++{
++	unsigned long flags;
++	unsigned int i;
++	bool rejected = false;
++
++	spin_lock_irqsave(&recovery->lock, flags);
++	for (i = 0; i < recovery->rejected_count; i++) {
++		if (recovery->rejected[i].all &&
++		    drm_mode_equal(mode, &recovery->rejected[i].mode))
++			rejected = true;
++	}
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	return rejected;
++}
++
++/* VRR failures get one same-mode retry, even with recovery off. */
++static bool dm_ps5_recovery_keep_mode(struct dm_ps5_recovery *recovery,
++				     const struct drm_display_mode *mode)
++{
++	unsigned long flags;
++	bool fixed;
++
++	spin_lock_irqsave(&recovery->lock, flags);
++	fixed = recovery->fixed_retry_pending;
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	return (fixed || ps5_hdmi_recovery_enabled()) &&
++	       !dm_ps5_recovery_mode_rejected(recovery, mode);
++}
++
++static void dm_ps5_recovery_reject(struct dm_ps5_recovery *recovery,
++				 const struct drm_display_mode *mode,
++				 const struct ps5_hdmi_plan *plan)
++{
++	struct dm_ps5_rejected_mode *rejected;
++	unsigned long flags;
++	unsigned int i;
++
++	spin_lock_irqsave(&recovery->lock, flags);
++	for (i = 0; i < recovery->rejected_count; i++) {
++		if (drm_mode_equal(mode, &recovery->rejected[i].mode))
++			break;
++	}
++	if (i == PS5_HDMI_RECOVERY_ATTEMPTS) {
++		recovery->state = PS5_HDMI_EXHAUSTED;
++		goto out;
++	}
++	if (i == recovery->rejected_count) {
++		recovery->rejected_count++;
++		recovery->rejected[i] = (struct dm_ps5_rejected_mode) { .mode = *mode };
++	}
++	rejected = &recovery->rejected[i];
++	if (plan && dm_ps5_recovery_bit(plan))
++		rejected->formats |= dm_ps5_recovery_bit(plan);
++	else
++		rejected->all = true;
++out:
++	spin_unlock_irqrestore(&recovery->lock, flags);
++}
++
++static void dm_ps5_recovery_report(struct dm_ps5_recovery *recovery)
++{
++	static const char * const names[] = {
++		[PS5_HDMI_PENDING] = "pending",
++		[PS5_HDMI_RUNNING] = "starting",
++		[PS5_HDMI_FAILED] = "retrying",
++		[PS5_HDMI_READY] = "ready",
++		[PS5_HDMI_EXHAUSTED] = "exhausted",
++		[PS5_HDMI_CANCELLED] = "cancelled",
++	};
++	struct ps5_hdmi_recovery_status status;
++	unsigned long flags;
++
++	spin_lock_irqsave(&recovery->lock, flags);
++	recovery->status.attempts = recovery->attempts;
++	recovery->status.revision++;
++	strscpy(recovery->status.state, names[recovery->state],
++		sizeof(recovery->status.state));
++	status = recovery->status;
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	ps5_hdmi_recovery_report(&status);
++}
++
++static int dm_ps5_recovery_prepare(struct drm_connector_state *state,
++				   struct drm_crtc_state *crtc_state)
++{
++	struct dm_connector_state *conn = to_dm_connector_state(state);
++	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
++	struct drm_property_blob *blob = state->hdr_output_metadata;
++	bool hdr = blob && blob->length == sizeof(recovery->metadata);
++
++	if (conn->ps5_hdmi_recovery_commit || !crtc_state->active)
++		return 0;
++	/* Compare metadata by content; a new blob with the same values is not a new request. */
++	if (recovery && (recovery->hdr != hdr ||
++	    (hdr && memcmp(&recovery->metadata, blob->data, sizeof(recovery->metadata))) ||
++	    recovery->max_bpc != state->max_requested_bpc ||
++	    recovery->colorspace != state->colorspace ||
++	    recovery->broadcast_rgb != state->hdmi.broadcast_rgb))
++		crtc_state->mode_changed = true;
++	if (!drm_atomic_crtc_needs_modeset(crtc_state))
++		return 0;
++	recovery = kzalloc(sizeof(*recovery), GFP_KERNEL);
++	if (!recovery)
++		return -ENOMEM;
++	kref_init(&recovery->ref);
++	spin_lock_init(&recovery->lock);
++	recovery->requested = crtc_state->mode;
++	recovery->candidate = crtc_state->mode;
++	recovery->hdr = hdr;
++	if (hdr)
++		memcpy(&recovery->metadata, blob->data, sizeof(recovery->metadata));
++	recovery->max_bpc = state->max_requested_bpc;
++	recovery->colorspace = state->colorspace;
++	recovery->broadcast_rgb = state->hdmi.broadcast_rgb;
++	recovery->status.generation = conn->ps5_hdmi_plan_valid ?
++		conn->ps5_hdmi_plan.generation : ps5_hdmi_connection_generation();
++	recovery->status.requested_width = crtc_state->mode.hdisplay;
++	recovery->status.requested_height = crtc_state->mode.vdisplay;
++	recovery->status.requested_millihz = dm_ps5_mode_millihz(&crtc_state->mode);
++	recovery->status.hdr = dm_ps5_hdr_requested(state);
++	dm_ps5_recovery_put(conn->ps5_hdmi_recovery);
++	conn->ps5_hdmi_recovery = recovery;
++	conn->ps5_hdmi_attempt = 0;
++	return 0;
++}
++
++/* A deadline stops new attempts; an in-flight firmware request must finish. */
++static u32 dm_ps5_recovery_reserve(struct dm_ps5_recovery *recovery,
++				  const struct drm_display_mode *mode)
++{
++	unsigned long flags;
++	u32 attempt = 0;
++
++	spin_lock_irqsave(&recovery->lock, flags);
++	if (recovery->state != PS5_HDMI_PENDING && recovery->state != PS5_HDMI_FAILED)
++		goto out;
++	if (!recovery->attempts) {
++		/* Numbered at the first real attempt, so check-only commits are not counted. */
++		recovery->status.request = ps5_hdmi_recovery_next_request();
++		recovery->deadline = jiffies + msecs_to_jiffies(PS5_HDMI_RECOVERY_MS);
++	}
++	if (recovery->attempts >= PS5_HDMI_RECOVERY_ATTEMPTS ||
++	    time_after_eq(jiffies, recovery->deadline)) {
++		recovery->state = PS5_HDMI_EXHAUSTED;
++	} else {
++		attempt = ++recovery->attempts;
++		recovery->state = PS5_HDMI_RUNNING;
++		recovery->candidate = *mode;
++	}
++out:
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	return attempt;
++}
++
++bool dm_ps5_recovery_start(struct dm_connector_state *conn)
++{
++	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
++	unsigned long flags;
++	bool start;
++
++	if (!recovery)
++		return true;
++	if (recovery->status.generation != ps5_hdmi_connection_generation())
++		return false;
++	if (!conn->ps5_hdmi_attempt)
++		conn->ps5_hdmi_attempt = dm_ps5_recovery_reserve(recovery, &recovery->requested);
++	spin_lock_irqsave(&recovery->lock, flags);
++	start = conn->ps5_hdmi_attempt && conn->ps5_hdmi_attempt == recovery->attempts &&
++		recovery->state == PS5_HDMI_RUNNING;
++	if (start)
++		recovery->fixed_retry_pending = false;
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	dm_ps5_recovery_report(recovery);
++	return start;
++}
++
++void dm_ps5_recovery_complete(struct dm_connector_state *conn,
++			      const struct dc_stream_state *stream, int error,
++			      const struct ps5_hdmi_setup_result *result)
++{
++	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
++	struct drm_display_mode mode, candidate;
++	unsigned long flags;
++	bool same_connection, frl, vrr_error;
++
++	if (!recovery)
++		return;
++	same_connection = recovery->status.generation == ps5_hdmi_connection_generation();
++	frl = conn->ps5_hdmi_plan_valid && conn->ps5_hdmi_plan.frl;
++	vrr_error = error && result && result->retry_fixed && same_connection &&
++		result->generation == recovery->status.generation;
++	spin_lock_irqsave(&recovery->lock, flags);
++	if (!conn->ps5_hdmi_attempt || conn->ps5_hdmi_attempt != recovery->attempts) {
++		spin_unlock_irqrestore(&recovery->lock, flags);
++		return;
++	}
++	recovery->status.error = error;
++	if (!same_connection) {
++		recovery->state = PS5_HDMI_CANCELLED;
++	} else if (recovery->state != PS5_HDMI_EXHAUSTED) {
++		/* A TMDS error retries the same mode; it never lowers the refresh rate. */
++		if (!error)
++			recovery->state = PS5_HDMI_READY;
++		else if (vrr_error) {
++			recovery->state = recovery->fixed_retry_used ?
++				PS5_HDMI_EXHAUSTED : PS5_HDMI_FAILED;
++			recovery->fixed_retry_pending = !recovery->fixed_retry_used;
++			recovery->fixed_retry_used = true;
++		} else if (frl || (ps5_hdmi_recovery_enabled() &&
++				 ++recovery->tmds_retries <= PS5_HDMI_TRANSIENT_RETRIES))
++			recovery->state = PS5_HDMI_FAILED;
++		else
++			recovery->state = PS5_HDMI_EXHAUSTED;
++	}
++	candidate = recovery->candidate;
++	if (!error && same_connection) {
++		dm_ps5_mode_from_timing(&stream->timing, &mode);
++		recovery->status.actual_width = mode.hdisplay;
++		recovery->status.actual_height = mode.vdisplay;
++		recovery->status.actual_millihz = dm_ps5_mode_millihz(&mode);
++		recovery->status.bpc = amdgpu_dm_convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
++		recovery->status.format = stream->timing.pixel_encoding == PIXEL_ENCODING_RGB ?
++			PS5_HDMI_RGB : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR444 ?
++			PS5_HDMI_444 : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR420 ?
++			PS5_HDMI_420 : PS5_HDMI_422;
++		recovery->status.frl = frl;
++	}
++	spin_unlock_irqrestore(&recovery->lock, flags);
++	if (error && same_connection && frl && !vrr_error)
++		dm_ps5_recovery_reject(recovery, &candidate, &conn->ps5_hdmi_plan);
++	dm_ps5_recovery_report(recovery);
++}
 diff --git a/drivers/gpu/drm/amd/display/dc/bios/command_table2.c b/drivers/gpu/drm/amd/display/dc/bios/command_table2.c
 index 5bca5e534277..0944d93f0a0c 100644
 --- a/drivers/gpu/drm/amd/display/dc/bios/command_table2.c
@@ -7594,6 +8398,57 @@ index 76c612ecfe3c..953cd538402b 100644
 +	clk_mgr->dprefclk_ss_percentage = 0;
 +#endif
  }
+diff --git a/drivers/gpu/drm/amd/display/dc/core/dc.c b/drivers/gpu/drm/amd/display/dc/core/dc.c
+index 95110dd65ae3..7955ca5d822d 100644
+--- a/drivers/gpu/drm/amd/display/dc/core/dc.c
++++ b/drivers/gpu/drm/amd/display/dc/core/dc.c
+@@ -1201,6 +1201,19 @@ static void disable_all_writeback_pipes_for_stream(
+ 		stream->writeback_info[i].wb_enabled = false;
+ }
+ 
++/* Full front-end updates use double-buffered locks on every pipe. */
++static void clear_triplebuffer_flags(struct dc *dc, struct dc_state *context)
++{
++	unsigned int i;
++
++	for (i = 0; i < dc->res_pool->pipe_count; i++) {
++		struct pipe_ctx *pipe = &context->res_ctx.pipe_ctx[i];
++
++		if (pipe->plane_state)
++			pipe->plane_state->triplebuffer_flips = false;
++	}
++}
++
+ static void apply_ctx_interdependent_lock(struct dc *dc,
+ 					  struct dc_state *context,
+ 					  struct dc_stream_state *stream,
+@@ -1469,6 +1482,8 @@ static void disable_dangling_plane(struct dc *dc, struct dc_state *context)
+ 				dc_update_visual_confirm_color(dc, context, pipe);
+ 			}
+ 
++			clear_triplebuffer_flags(dc, dc->current_state);
++			clear_triplebuffer_flags(dc, dangling_context);
+ 			if (dc->hwss.apply_ctx_for_surface) {
+ 				apply_ctx_interdependent_lock(dc, dc->current_state, old_stream, true);
+ 				dc->hwss.apply_ctx_for_surface(dc, old_stream, 0, dangling_context);
+@@ -2396,6 +2411,7 @@ static enum dc_status dc_commit_state_no_check(struct dc *dc, struct dc_state *c
+ 	if (dc->res_pool->funcs->prepare_mcache_programming)
+ 		dc->res_pool->funcs->prepare_mcache_programming(dc, context);
+ 	if (dc->hwss.program_front_end_for_ctx) {
++		clear_triplebuffer_flags(dc, context);
+ 		dc->hwss.interdependent_update_lock(dc, context, true);
+ 		dc->hwss.program_front_end_for_ctx(dc, context);
+ 
+@@ -4993,6 +5009,9 @@ static void commit_planes_for_stream(struct dc *dc,
+ 	if (dc->hwseq->funcs.wait_for_pipe_update_if_needed)
+ 		dc->hwseq->funcs.wait_for_pipe_update_if_needed(dc, top_pipe_to_program, update_type < UPDATE_TYPE_FULL);
+ 
++	if (should_lock_all_pipes)
++		clear_triplebuffer_flags(dc, context);
++
+ 	if (should_lock_all_pipes && dc->hwss.interdependent_update_lock) {
+ 		if (dc->hwss.subvp_pipe_control_lock)
+ 			dc->hwss.subvp_pipe_control_lock(dc, context, true, should_lock_all_pipes, NULL, subvp_prev_use);
 diff --git a/drivers/gpu/drm/amd/display/dc/core/dc_resource.c b/drivers/gpu/drm/amd/display/dc/core/dc_resource.c
 index 7fc0facc7cf1..b17a7dc14e71 100644
 --- a/drivers/gpu/drm/amd/display/dc/core/dc_resource.c
@@ -10099,6 +10954,25 @@ index 0ededa569e9a..a5c08bfc0c7c 100644
  	MCU_UNI_EVENT_TX_DONE = 0x2d,
  	MCU_UNI_EVENT_THERMAL = 0x35,
  	MCU_UNI_EVENT_RSSI_MONITOR = 0x41,
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/init.c b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
+index 49be2fa4e3fa..654bab37133d 100644
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
+@@ -207,8 +207,13 @@ int mt7921_register_device(struct mt792x_dev *dev)
+ 	dev->pm.stats.last_wake_event = jiffies;
+ 	dev->pm.stats.last_doze_event = jiffies;
+ 
++	/*
++	 * The internal PCIe MT7921 can bring down the PS5 southbridge
++	 * when its firmware power saving is enabled.
++	 */
+ 	if (!mt76_is_usb(&dev->mt76) &&
+-	    !is_mt7902(&dev->mt76)) {
++	    !is_mt7902(&dev->mt76) &&
++	    !(IS_ENABLED(CONFIG_X86_PS5) && mt76_is_mmio(&dev->mt76))) {
+ 		dev->pm.enable_user = true;
+ 		dev->pm.enable = true;
+ 		dev->pm.ds_enable_user = true;
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7925/init.c b/drivers/net/wireless/mediatek/mt76/mt7925/init.c
 index 8c3049b66a85..5a2faa1f83f0 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7925/init.c
@@ -13954,6 +14828,272 @@ index 000000000000..54f652396b04
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("PS5 fan hwmon driver");
 +MODULE_ALIAS("platform:ps5-fan");
+diff --git a/drivers/ps5/frl-detect.inc b/drivers/ps5/frl-detect.inc
+new file mode 100644
+index 000000000000..46fd8119d33d
+--- /dev/null
++++ b/drivers/ps5/frl-detect.inc
+@@ -0,0 +1,260 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * EDID inputs for the 4K120 decision, and the decision itself. No IC access.
++ */
++
++/* YCbCr 4:2:2 in any CTA block. DRM keeps only the last block's flags. */
++static bool edid_cta_ycbcr422(const u8 *edid, size_t size)
++{
++	size_t off;
++
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH)
++		if (edid[off] == 0x02 && edid[off + 3] & 0x10)
++			return true;
++	return false;
++}
++
++static bool edid_cta_ycbcr444(const u8 *edid, size_t size)
++{
++	size_t off;
++
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH)
++		if (edid[off] == 0x02 && edid[off + 3] & 0x20)
++			return true;
++	return false;
++}
++
++#define Y420_ONLY BIT(0)
++#define Y420_ALSO BIT(1)
++#define Y420_NORMAL BIT(2)
++
++static u8 edid_svd_vic(u8 svd)
++{
++	return (svd <= 64 || (svd >= 129 && svd <= 192)) ? svd & 127 : svd;
++}
++
++/* A capability map indexes the VDBs in its own CTA extension. */
++static void edid_cta_y420(const u8 *edid, size_t size, u8 modes[256])
++{
++	size_t off, i, j;
++
++	memset(modes, 0, 256);
++	if (size < EDID_LENGTH)
++		return;
++	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
++		const u8 *blk = edid + off;
++		u8 vics[123], count = 0, sum = 0, end = blk[2];
++
++		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
++			continue;
++		for (i = 0; i < EDID_LENGTH; i++)
++			sum += blk[i];
++		if (sum)
++			continue;
++		/* Validate the complete collection before granting any capabilities. */
++		for (i = 4; i < end; i += 1 + (blk[i] & 31))
++			if (i + 1 + (blk[i] & 31) > end)
++				break;
++		if (i != end)
++			continue;
++		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
++			u8 tag = blk[i] >> 5, len = blk[i] & 31;
++
++			if (tag == 2)
++				for (j = 1; j <= len; j++) {
++					u8 vic = edid_svd_vic(blk[i + j]);
++
++					vics[count++] = vic;
++					modes[vic] |= Y420_NORMAL;
++				}
++			if (tag == 7 && len >= 1 && blk[i + 1] == 0x0e)
++				for (j = 2; j <= len; j++)
++					modes[edid_svd_vic(blk[i + j])] |= Y420_ONLY;
++		}
++		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
++			u8 len = blk[i] & 31;
++
++			if (blk[i] >> 5 != 7 || len < 1 || blk[i + 1] != 0x0f)
++				continue;
++			for (j = 0; j < count; j++)
++				if (len == 1 || (j / 8 < len - 1 &&
++						blk[i + 2 + j / 8] & BIT(j % 8)))
++					modes[vics[j]] |= Y420_ALSO;
++		}
++	}
++	for (i = 0; i < 256; i++) {
++		if (modes[i] & Y420_ONLY && modes[i] & Y420_NORMAL)
++			modes[i] |= Y420_ALSO;
++		modes[i] &= modes[i] & Y420_NORMAL ? Y420_ALSO : Y420_ONLY | Y420_ALSO;
++	}
++	modes[0] = 0;
++}
++
++/* Max_FRL_Rate and DSC_Max_FRL_Rate of the HF-VSDB or HF-SCDB, for the log. */
++static void edid_hf_frl(const u8 *edid, size_t size, u8 *max_frl, u8 *dsc_frl)
++{
++	size_t off, i;
++
++	*max_frl = *dsc_frl = 0;
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
++		const u8 *blk = edid + off;
++		u8 end = blk[2];
++
++		if (blk[0] != 0x02 || end > EDID_LENGTH - 1)
++			continue;
++		for (i = 4; i < end; i += 1 + (blk[i] & 0x1f)) {
++			u8 tag = blk[i] >> 5, len = blk[i] & 0x1f;
++			bool vsdb, scdb;
++
++			if (i + 1 + len > end)
++				break;
++			if (len < 7)
++				continue;
++			vsdb = tag == 3 && blk[i + 1] == 0xd8 && blk[i + 2] == 0x5d && blk[i + 3] == 0xc4;
++			scdb = tag == 7 && blk[i + 1] == 0x79;
++			if (!vsdb && !scdb)
++				continue;
++			/* Version is at +4 and Max_FRL_Rate at +7 in either block. */
++			*max_frl = blk[i + 7] >> 4;
++			if (len >= 12)
++				*dsc_frl = blk[i + 12] >> 4;
++			return;
++		}
++	}
++}
++
++/* ALLM in the HF-VSDB or HF-SCDB: bit 1 of the byte at +8 in either block. */
++static bool edid_hf_allm(const u8 *edid, size_t size)
++{
++	size_t off, i;
++	bool found = false;
++
++	if (size < EDID_LENGTH)
++		return false;
++	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
++		const u8 *blk = edid + off;
++		u8 end = blk[2], sum = 0;
++
++		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
++			continue;
++		for (i = 0; i < EDID_LENGTH; i++)
++			sum += blk[i];
++		if (sum)
++			continue;
++		/* Validate the whole collection before trusting any capability in it. */
++		for (i = 4; i < end; i += 1 + (blk[i] & 31))
++			if (i + 1 + (blk[i] & 31) > end)
++				break;
++		if (i != end)
++			continue;
++		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
++			u8 tag = blk[i] >> 5, len = blk[i] & 31;
++
++			if ((tag == 3 && len >= 3 && blk[i + 1] == 0xd8 &&
++			     blk[i + 2] == 0x5d && blk[i + 3] == 0xc4) ||
++			    (tag == 7 && len >= 1 && blk[i + 1] == 0x79)) {
++				if (len < 8 || !(blk[i + 8] & BIT(1)))
++					return false;
++				found = true;
++			}
++		}
++	}
++	return found;
++}
++
++/* HDMI VRR in the HF-VSDB or HF-SCDB: a nonzero VRRmax at +9 and +10. */
++static bool edid_hf_vrr(const u8 *edid, size_t size)
++{
++	size_t off, i;
++
++	if (size < EDID_LENGTH)
++		return false;
++	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
++	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
++		const u8 *blk = edid + off;
++		u8 end = blk[2], sum = 0;
++
++		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
++			continue;
++		for (i = 0; i < EDID_LENGTH; i++)
++			sum += blk[i];
++		if (sum)
++			continue;
++		for (i = 4; i < end; i += 1 + (blk[i] & 31))
++			if (i + 1 + (blk[i] & 31) > end)
++				break;
++		if (i != end)
++			continue;
++		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
++			u8 tag = blk[i] >> 5, len = blk[i] & 31;
++
++			if (((tag == 3 && len >= 3 && blk[i + 1] == 0xd8 &&
++			      blk[i + 2] == 0x5d && blk[i + 3] == 0xc4) ||
++			     (tag == 7 && len >= 1 && blk[i + 1] == 0x79)) &&
++			    len >= 10 && ((blk[i + 9] & 0xc0) || blk[i + 10]))
++				return true;
++		}
++	}
++	return false;
++}
++
++/* Manufacturer ID and product code, for the log. */
++static void edid_vendor(const u8 *edid, char id[4], u16 *product)
++{
++	u16 v = edid[8] << 8 | edid[9];
++
++	id[0] = '@' + (v >> 10 & 0x1f);
++	id[1] = '@' + (v >> 5 & 0x1f);
++	id[2] = '@' + (v & 0x1f);
++	id[3] = '\0';
++	*product = edid[10] | edid[11] << 8;
++}
++
++enum frl_reason {
++	FRL_OK,
++	FRL_NO_LANES,
++	FRL_NO_422,
++	FRL_FAILED,
++	FRL_LOW_RATE,
++};
++
++static const char *const frl_reasons[] = {
++	[FRL_OK] = "offered",
++	[FRL_NO_LANES] = "withheld: the EDID has no FRL at 4 lanes x 8 Gbps",
++	[FRL_NO_422] = "withheld: the EDID has no YCbCr 4:2:2",
++	[FRL_FAILED] = "withheld: FRL setup failed on this connection (frl_failed)",
++	[FRL_LOW_RATE] = "withheld: the IC reports an FRL rate below 4",
++};
++
++struct frl_inputs {
++	u8 lanes, rate_per_lane;	/* from the EDID, as DRM parses it */
++	bool ycbcr422, failed;
++	u8 rate, rate_max;		/* EDID notification byte 0 bits 3:1, now and on this connection */
++	u8 min_rate;		/* Zero keeps the original uncompressed rate-4 requirement. */
++};
++
++/*
++ * The IC's reported FRL rate for this sink must be 4 or
++ * more. Failed connections are withheld until unplug or an explicit reset
++ * through frl_failed.
++ */
++static enum frl_reason frl_4k120_reason(const struct frl_inputs *in)
++{
++	static const u8 lanes[] = {0, 3, 3, 4, 4, 4, 4};
++	static const u8 gbps[] = {0, 3, 6, 6, 8, 10, 12};
++	u8 minimum = in->min_rate ?: 4;
++
++	/* FLAVA3's uncompressed path is currently limited to FRL rate 4. */
++	if (minimum > 4 || in->lanes > 4 || in->lanes < lanes[minimum] ||
++	    in->rate_per_lane < gbps[minimum])
++		return FRL_NO_LANES;
++	if (!in->ycbcr422)
++		return FRL_NO_422;
++	if (in->failed)
++		return FRL_FAILED;
++	if (in->rate < minimum)
++		return FRL_LOW_RATE;
++	return FRL_OK;
++}
 diff --git a/drivers/ps5/frl-drop.inc b/drivers/ps5/frl-drop.inc
 new file mode 100644
 index 000000000000..73602117b1ca
@@ -14071,6 +15211,1102 @@ index 000000000000..73602117b1ca
 +	if (!READ_ONCE(frl_recovery) || !frl_failure_add(&frl_failures, &frl_drop.pending))
 +		frl_failed = true;
 +	return true;
++}
+diff --git a/drivers/ps5/frl-native-msgs.h b/drivers/ps5/frl-native-msgs.h
+new file mode 100644
+index 000000000000..f7a470b62f5c
+--- /dev/null
++++ b/drivers/ps5/frl-native-msgs.h
+@@ -0,0 +1,112 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Shared FLAVA3 FRL setup messages. */
++static const u8 msg_audio_mute[] = {
++	0x04, 0x0d, 0x00, 0x01, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70, 0xa8, 0x04,
++	0x04,
++};
++
++static const u8 msg_hdcp_mode[] = {
++	0x04, 0x12, 0x00, 0x02, 0x05, 0x05, 0x01, 0x01, 0x02, 0x02, 0x09, 0x03,
++	0x01, 0x01, 0x70, 0x21, 0x00, 0xf0,
++};
++
++static const u8 msg_disable_encode[] = {
++	0x04, 0x55, 0x00, 0x0a, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70, 0x5f, 0x80,
++	0x80, 0x05, 0x05, 0x03, 0x01, 0x00, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70,
++	0x21, 0x00, 0xf0, 0x02, 0x08, 0x01, 0x01, 0x01, 0x7a, 0x88, 0xff, 0x03,
++	0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01, 0x02, 0x08, 0x01, 0x01, 0x01,
++	0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff, 0x02,
++	0x09, 0x03, 0x01, 0x01, 0x74, 0x19, 0x05, 0x07, 0x02, 0x09, 0x03, 0x01,
++	0x01, 0x7a, 0x8b, 0x00, 0x07, 0x03, 0x08, 0x01, 0x01, 0x00, 0x64, 0x00,
++	0x00,
++};
++
++static const u8 msg_vsync[] = {
++	0x01, 0x1e, 0x00, 0x01, 0x02, 0x1a, 0x02, 0x05, 0x01, 0x10, 0x47, 0x00,
++	0x01, 0x60, 0x64, 0x01, 0x02, 0x60, 0x0c, 0x01, 0x00, 0x01, 0x6c, 0x07,
++	0x00, 0x02, 0x72, 0x14, 0x00, 0x00,
++};
++
++static const u8 msg_scdc_read_prep[] = {
++	0x04, 0x57, 0x00, 0x09, 0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x19, 0x05,
++	0x01, 0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff,
++	0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00, 0x01, 0x7a, 0x88, 0xff,
++	0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01, 0x02, 0x08, 0x02, 0x01,
++	0x01, 0x7a, 0x8b, 0x05, 0x03, 0x08, 0x01, 0x01, 0x00, 0x14, 0x00, 0x00,
++	0x02, 0x0b, 0x02, 0x01, 0x04, 0x7a, 0x80, 0xa9, 0x20, 0x00, 0x81, 0x03,
++	0x08, 0x02, 0x01, 0x00, 0x7a, 0x84, 0xa0, 0x03, 0x08, 0x03, 0x01, 0x00,
++	0x7a, 0x84, 0x01,
++};
++
++static const u8 msg_pre[] = {
++	0x01, 0x24, 0x00, 0x01, 0x02, 0x20, 0x02, 0x06, 0x02, 0x62, 0x24, 0x00,
++	0x01, 0x01, 0x10, 0x47, 0x00, 0x04, 0x10, 0x50, 0x00, 0x00, 0x00, 0x00,
++	0x01, 0x72, 0x15, 0x00, 0x01, 0x70, 0x77, 0x00, 0x01, 0x70, 0x79, 0x80,
++};
++
++static const u8 msg_link_training[] = {
++	0x01, 0x6d, 0x00, 0x0c, 0x02, 0x0f, 0x02, 0x02, 0x02, 0x60, 0x0c, 0x01,
++	0x00, 0x03, 0x6c, 0x00, 0x1e, 0x84, 0x00, 0x02, 0x09, 0x03, 0x01, 0x01,
++	0x60, 0x05, 0x01, 0x01, 0x03, 0x08, 0x01, 0x01, 0x00, 0x02, 0x00, 0x00,
++	0x02, 0x09, 0x03, 0x01, 0x01, 0x60, 0x06, 0x04, 0x04, 0x03, 0x08, 0x01,
++	0x01, 0x00, 0x02, 0x00, 0x00, 0x02, 0x08, 0x02, 0x01, 0x01, 0x6a, 0x03,
++	0x47, 0x03, 0x08, 0x01, 0x01, 0x00, 0x0a, 0x00, 0x00, 0x03, 0x08, 0x02,
++	0x01, 0x00, 0x60, 0xf8, 0xff, 0x03, 0x08, 0x02, 0x01, 0x00, 0x60, 0xf9,
++	0x01, 0x02, 0x08, 0x02, 0x01, 0x01, 0x6a, 0x01, 0x4d, 0x03, 0x08, 0x02,
++	0x01, 0x00, 0x60, 0xf9, 0x1a, 0x03, 0x08, 0x02, 0x01, 0x00, 0x60, 0x83,
++	0x02,
++};
++
++static const u8 msg_phy_1st[] = {
++	0x00, 0x98, 0x00, 0x02, 0x02, 0x8f, 0x02, 0x21, 0x01, 0x70, 0x22, 0x03,
++	0x01, 0x70, 0x30, 0x40, 0x02, 0x70, 0x24, 0x04, 0x54, 0x01, 0x70, 0x30,
++	0x41, 0x02, 0x70, 0x24, 0x04, 0x54, 0x01, 0x70, 0x30, 0x42, 0x02, 0x70,
++	0x24, 0x04, 0x34, 0x01, 0x70, 0x30, 0x43, 0x02, 0x70, 0x24, 0x04, 0x34,
++	0x01, 0x70, 0x30, 0x04, 0x02, 0x70, 0x24, 0x04, 0x71, 0x01, 0x70, 0x30,
++	0x14, 0x01, 0x70, 0x25, 0x71, 0x01, 0x70, 0x30, 0x24, 0x01, 0x70, 0x25,
++	0x70, 0x01, 0x70, 0x30, 0x34, 0x01, 0x70, 0x25, 0x77, 0x01, 0x70, 0x30,
++	0x05, 0x02, 0x70, 0x24, 0x04, 0x71, 0x01, 0x70, 0x30, 0x15, 0x01, 0x70,
++	0x25, 0x71, 0x01, 0x70, 0x30, 0x25, 0x01, 0x70, 0x25, 0x70, 0x01, 0x70,
++	0x30, 0x35, 0x01, 0x70, 0x25, 0x77, 0x01, 0x70, 0x30, 0x06, 0x02, 0x70,
++	0x24, 0x04, 0x71, 0x01, 0x70, 0x30, 0x16, 0x01, 0x70, 0x25, 0x70, 0x01,
++	0x70, 0x30, 0x26, 0x01, 0x70, 0x25, 0x70, 0x01, 0x70, 0x30, 0x36, 0x01,
++	0x70, 0x25, 0x77, 0x05, 0x05, 0x03, 0x01, 0x00,
++};
++
++static const u8 msg_phy_2nd[] = {
++	0x00, 0xa0, 0x00, 0x01, 0x02, 0x9c, 0x02, 0x26, 0x01, 0x70, 0x30, 0x47,
++	0x01, 0x70, 0x24, 0x04, 0x01, 0x70, 0x25, 0x37, 0x01, 0x70, 0x27, 0x17,
++	0x01, 0x70, 0x30, 0x37, 0x01, 0x70, 0x25, 0x71, 0x01, 0x70, 0x27, 0x14,
++	0x01, 0x70, 0x30, 0x48, 0x01, 0x70, 0x24, 0x04, 0x01, 0x70, 0x25, 0x37,
++	0x01, 0x70, 0x27, 0x17, 0x01, 0x70, 0x30, 0x38, 0x01, 0x70, 0x25, 0x77,
++	0x01, 0x70, 0x27, 0x14, 0x01, 0x70, 0x30, 0x49, 0x01, 0x70, 0x24, 0x01,
++	0x01, 0x70, 0x30, 0x19, 0x01, 0x70, 0x26, 0xcc, 0x01, 0x70, 0x30, 0x29,
++	0x01, 0x70, 0x26, 0xdd, 0x01, 0x70, 0x30, 0x39, 0x01, 0x70, 0x26, 0xef,
++	0x01, 0x70, 0x30, 0x4a, 0x01, 0x70, 0x24, 0x01, 0x01, 0x70, 0x30, 0x1a,
++	0x01, 0x70, 0x26, 0xcc, 0x01, 0x70, 0x30, 0x2a, 0x01, 0x70, 0x26, 0xdd,
++	0x01, 0x70, 0x30, 0x3a, 0x01, 0x70, 0x26, 0xef, 0x01, 0x70, 0x30, 0x4b,
++	0x01, 0x70, 0x24, 0x01, 0x01, 0x70, 0x30, 0x1b, 0x01, 0x70, 0x26, 0xcc,
++	0x01, 0x70, 0x30, 0x2b, 0x01, 0x70, 0x26, 0xdd, 0x01, 0x70, 0x30, 0x3b,
++	0x01, 0x70, 0x26, 0xef,
++};
++
++static const u8 msg_spd[] = {
++	0x01, 0x27, 0x00, 0x02, 0x02, 0x1b, 0x02, 0x04, 0x04, 0x72, 0x44, 0x53,
++	0x43, 0x45, 0x49, 0x05, 0x72, 0x4c, 0x50, 0x53, 0x35, 0x00, 0x00, 0x01,
++	0x72, 0x5c, 0x08, 0x01, 0x72, 0x04, 0x20, 0x03, 0x08, 0x03, 0x01, 0x00,
++	0x72, 0x04, 0x80,
++};
++
++static const u8 msg_mask_7203[] = {
++	0x01, 0x0d, 0x00, 0x01, 0x02, 0x09, 0x03, 0x01, 0x01, 0x72, 0x03, 0x00,
++	0x80,
++};
++
++static const u8 msg_frl_start[] = {
++	0x01, 0x3d, 0x00, 0x06, 0x02, 0x10, 0x02, 0x03, 0x01, 0x70, 0x5f, 0x80,
++	0x01, 0x74, 0x19, 0x05, 0x01, 0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01,
++	0x00, 0x74, 0x0a, 0xff, 0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00,
++	0x01, 0x7a, 0x88, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
++	0x02, 0x08, 0x02, 0x01, 0x01, 0x7a, 0x8b, 0x05, 0x05, 0x05, 0x03, 0x01,
++	0x02,
++};
+diff --git a/drivers/ps5/frl-native.inc b/drivers/ps5/frl-native.inc
+new file mode 100644
+index 000000000000..169cfec8c5c1
+--- /dev/null
++++ b/drivers/ps5/frl-native.inc
+@@ -0,0 +1,431 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Native FRL setup for FLAVA3. */
++#include "frl-native-msgs.h"
++
++static DEFINE_MUTEX(frl_setup_lock);
++
++static int frl_query(const u8 *body, size_t len, u8 *reply, size_t reply_len)
++{
++	struct icc_msg *msg;
++	int ret;
++
++	if (len > ICC_MSG_MAX_SIZE - sizeof(*msg) ||
++	    reply_len > ICC_MSG_MAX_SIZE - sizeof(*msg))
++		return -EINVAL;
++	msg = kzalloc(ICC_MSG_MAX_SIZE, GFP_KERNEL);
++	if (!msg)
++		return -ENOMEM;
++	msg->service_id = ICC_SERVICE_ID_HDMI;
++	msg->length = sizeof(*msg) + len;
++	memcpy(msg->data, body, len);
++	ret = icc_query((u8 *)msg, (u8 *)msg);
++	if (!ret && (msg->service_id != ICC_SERVICE_ID_HDMI || msg->msg_type != 0x4000 ||
++		     msg->length < sizeof(*msg) + max_t(size_t, reply_len, 2) ||
++		     msg->length > ICC_MSG_MAX_SIZE))
++		ret = -EPROTO;
++	if (!ret && (msg->data[0] || msg->data[1]))
++		ret = -EIO;
++	if (!ret && reply)
++		memcpy(reply, msg->data, reply_len);
++	kfree(msg);
++	return ret;
++}
++
++#define FRL_SEND(name) frl_query(msg_##name, sizeof(msg_##name), NULL, 0)
++#define FRL_STEP(expr) do { \
++	if (generation != frl_get_sink_generation()) { \
++		ret = -ENODEV; \
++		goto fail; \
++	} \
++	ret = (expr); \
++	if (ret) \
++		goto fail; \
++} while (0)
++
++static int frl_stop_hdcp(void)
++{
++	struct icc_msg *msg;
++	int ret;
++
++	msg = kzalloc(ICC_MSG_MAX_SIZE, GFP_KERNEL);
++	if (!msg)
++		return -ENOMEM;
++	msg->service_id = ICC_SERVICE_ID_GENERAL;
++	msg->msg_type = 0x1f;
++	msg->length = ICC_MSG_MIN_SIZE;
++	ret = icc_query((u8 *)msg, (u8 *)msg);
++	kfree(msg);
++	return ret;
++}
++
++/* Read converter registers without taking the sink DDC bus. */
++static int frl_reg_read(u16 reg, u8 count, u8 *out)
++{
++	const u8 body[] = {
++		0x04, 0x0c, 0x00, 0x01,
++		0x01, 0x08, 0x01, 0x01, count, reg >> 8, reg & 0xff, 0x00,
++	};
++	u8 reply[8 + 32];
++	int ret;
++
++	if (!count || count > 32)
++		return -EINVAL;
++	ret = frl_query(body, sizeof(body), reply, 8 + count);
++	if (!ret)
++		memcpy(out, reply + 8, count);
++	return ret;
++}
++
++static int frl_read_tmds_config(u8 *value)
++{
++	return frl_reg_read(0x7c00, 1, value);
++}
++
++/* Write SCDC while the converter output is stopped. */
++static int frl_scdc_write_stopped(u8 offset, u8 value)
++{
++	const u8 body[] = {
++		0x04, 0x53, 0x00, 0x08,
++		0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x19, 0x05, 0x01, 0x74, 0x0a, 0xff,
++		0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff,
++		0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00, 0x01, 0x7a, 0x88, 0xff,
++		0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
++		0x02, 0x08, 0x02, 0x01, 0x01, 0x7a, 0x8b, 0x05,
++		0x03, 0x08, 0x01, 0x01, 0x00, 0x14, 0x00, 0x00,
++		0x02, 0x0f, 0x02, 0x02, 0x01, 0x7c, 0x00, value,
++		0x04, 0x7a, 0x80, 0xa8, offset, 0x00, 0x80,
++		0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
++	};
++
++	BUILD_BUG_ON(sizeof(body) != 0x53);
++	return frl_query(body, sizeof(body), NULL, 0);
++}
++
++/* 5/1 controls HDCP: bit 0 HDCP off, bit 1 HDCP 2.2. */
++static int frl_send_hdcp_mode(u8 value)
++{
++	u8 body[sizeof(msg_hdcp_mode)];
++
++	memcpy(body, msg_hdcp_mode, sizeof(body));
++	/* msg_hdcp_mode is the 5/1 command with its value at byte 8. */
++	if (memcmp(body + 4, (u8[]){0x05, 0x05, 0x01, 0x01}, 4))
++		return -EINVAL;
++	body[8] = value;
++	return frl_query(body, sizeof(body), NULL, 0);
++}
++
++/* 5/3 = 02 lets the IC pick the FRL rate; a nonzero high nibble selects a rate. */
++static int frl_send_start(u8 value)
++{
++	u8 body[sizeof(msg_frl_start)];
++	size_t n = sizeof(body);
++
++	memcpy(body, msg_frl_start, n);
++	/* msg_frl_start ends with the 5/3 command. */
++	if (memcmp(body + n - 5, (u8[]){0x05, 0x05, 0x03, 0x01}, 4))
++		return -EINVAL;
++	body[n - 1] = value;
++	return frl_query(body, n, NULL, 0);
++}
++
++/*
++ * 0x7019 bit 6 shows the requested FRL state, not training success.
++ * Returns the ms waited, or -ETIMEDOUT.
++ */
++static int frl_wait_link(unsigned int timeout_ms, u8 *value)
++{
++	unsigned int waited = 0;
++	int ret;
++
++	for (;;) {
++		ret = frl_reg_read(0x7019, 1, value);
++		if (ret)
++			return ret;
++		if (*value & 0x40)
++			return waited;
++		if (waited >= timeout_ms)
++			return -ETIMEDOUT;
++		msleep(100);
++		waited += 100;
++	}
++}
++
++/* Stop and mute the output and clear the sink's FRL_Rate. */
++static int frl_cleanup(void)
++{
++	int ret, first;
++
++	allm_reset();
++	first = frl_stop_hdcp();
++	ret = FRL_SEND(disable_encode);
++	if (!first)
++		first = ret;
++	if (!ret && READ_ONCE(frl_output_active)) {
++		ret = frl_scdc_write_stopped(0x31, 0);
++		if (!ret)
++			WRITE_ONCE(frl_output_active, false);
++		if (!first)
++			first = ret;
++	}
++	WRITE_ONCE(hdcp_abort_until, jiffies);
++	mutex_lock(&frl_state_lock);
++	frl_cleanup_failed = first != 0;
++	frl_drop.last_valid = false;
++	mutex_unlock(&frl_state_lock);
++	return first;
++}
++
++/* Passive IC status reads after startup. */
++static int frl_verify_output(const struct ps5_hdmi_plan *plan)
++{
++	unsigned int i, good = 0, bad = 0;
++	u8 link, mute;
++	int ret;
++
++	if (!frl_reported_rate_valid(READ_ONCE(frl_trained_rate), plan->rate_mask))
++		return -EIO;
++	for (i = 0; i < 5; i++) {
++		if (plan->generation != frl_get_sink_generation())
++			return -ENODEV;
++		ret = frl_reg_read(0x7019, 1, &link);
++		if (ret)
++			return ret;
++		ret = frl_reg_read(0x705f, 1, &mute);
++		if (ret)
++			return ret;
++		if (plan->generation != frl_get_sink_generation())
++			return -ENODEV;
++		if (link & 0x40 && !(mute & 0x80)) {
++			bad = 0;
++			if (++good == 2)
++				return 0;
++		} else {
++			good = 0;
++			if (++bad == 2)
++				return -EIO;
++		}
++		msleep(100);
++	}
++	return -ETIMEDOUT;
++}
++
++/* Register the video-latch sequence that firmware runs after FRL training. */
++static int frl_set_video_sequence(const struct ps5_hdmi_frl_config *config, bool bt2020,
++				  bool allm)
++{
++	u8 seq[128];
++	size_t len;
++
++	i2c_init(0);
++	i2c_write(0x7011, 0x07);
++	i2c_waitclear(0x7011, 0xff);
++	/* With ALLM, latch and resend the HF-VSIF after training. */
++	i2c_begin_block();
++	i2c_write(0x7204, allm ? 0xe0 : 0x60);
++	i2c_write(0x7011, allm ? 0x0f : 0x07);
++	i2c_end_block();
++	i2c_waitclear(0x7011, 0xff);
++	i2c_begin_block();
++	i2c_write(0x7204, allm ? 0xe0 : 0x60);
++	i2c_write_data(0x7231, (u8[]){0, 0}, 2);
++	i2c_write(0x7227, config->vic);
++	i2c_end_block();
++	i2c_mask(0x7226, 0x00, 0x80);
++	i2c_mask(0x7228, 0x00, 0x30);
++	i2c_mask(0x7225, bt2020 ? 0xc0 : config->format == PS5_HDMI_RGB ? 0x00 : 0x80,
++		 0xc0);
++	i2c_mask(0x7226, bt2020 ? 0x60 : 0x00, 0x70);
++	if (config->format == PS5_HDMI_RGB) {
++		i2c_mask(0x7226, config->limited ? 0x04 : 0x08, 0x0c);
++		i2c_mask(0x7228, config->limited ? 0x00 : 0x40, 0xc0);
++	}
++	i2c_write(0x7204, allm ? 0xc1 : 0x41);
++	i2c_waitclear(0x7204, 0x41);
++	len = i2c_ctx.msg_cur - i2c_ctx.msg_buf;
++	if (len > sizeof(seq)) {
++		mutex_unlock(&i2c_lock);
++		return -E2BIG;
++	}
++	/* A registered sequence has an 8-bit length and its own header layout. */
++	seq[0] = 0x30;
++	seq[1] = len;
++	seq[2] = i2c_ctx.msg_hdr->count;
++	seq[3] = 0;
++	memcpy(seq + 4, i2c_ctx.msg_buf + 4, len - 4);
++	i2c_ctx.msg_cur = i2c_ctx.msg_buf + sizeof(*i2c_ctx.msg_hdr);
++	i2c_ctx.msg_hdr->count = 0;
++	i2c_cmd_4_16(seq, len);
++	return i2c_exec();
++}
++
++static int frl_upload_hdr(u8 data[], size_t len, unsigned int generation)
++{
++	i2c_init(1);
++	i2c_write_data(0x7e40, data, len);
++	if (generation != frl_get_sink_generation()) {
++		mutex_unlock(&i2c_lock);
++		return -ENODEV;
++	}
++	return i2c_exec();
++}
++
++int ps5_hdmi_apply_plan_result(const struct ps5_hdmi_plan *plan, bool source_vrr,
++			       struct ps5_hdmi_setup_result *result)
++{
++	struct ps5_hdmi_setup_result unused;
++	const struct drm_display_mode *mode = &plan->mode;
++	struct ps5_hdmi_frl_config config = plan->config;
++	const struct hdmi_drm_infoframe *frame = plan->hdr ? &plan->metadata : NULL;
++	bool bt2020 = plan->bt2020;
++	u8 tmds_config, link = 0, hdcp, start;
++	u8 hdr_data[HDMI_INFOFRAME_SIZE(DRM)];
++	struct hdmi_drm_infoframe sdr;
++	unsigned int verify_ms = plan->verify_ms, generation = plan->generation;
++	bool allm;
++	unsigned long started;
++	u32 start_count;
++	int ret, cleanup;
++
++	if (!result)
++		result = &unused;
++	*result = (struct ps5_hdmi_setup_result) { 0 };
++	if (!plan->frl || !frl_plan_valid(plan) ||
++	    plan->rate_mask != BIT(4) || plan->hdcp < 1 || plan->hdcp > 3 ||
++	    (plan->start != 0x02 && plan->start != 0x42) || plan->verify_ms > 10000)
++		return -EINVAL;
++	if (hdmi_ic_type == HDMI_IC_TYPE_VERDE)
++		return verde_apply_plan(plan, source_vrr, result);
++	mutex_lock(&frl_setup_lock);
++	WRITE_ONCE(vrr_setup_pending, ps5_hdmi_vrr_enabled() &&
++		   (source_vrr || ps5_hdmi_vrr_allowed(mode)));
++	if (!frl_output_safe()) {
++		mutex_unlock(&frl_setup_lock);
++		return -EIO;
++	}
++	if (generation != frl_get_sink_generation()) {
++		mutex_unlock(&frl_setup_lock);
++		return -ENODEV;
++	}
++	/* A hotplug recommit must not retrain a sink that already failed. */
++	if (frl_sink_failed()) {
++		pr_info("native FRL: not started, training failed earlier for this sink\n");
++		mutex_unlock(&frl_setup_lock);
++		return -EIO;
++	}
++	allm = allm_wanted();
++	/* The basic setup rewrites 7203, which stops any ALLM packet. */
++	allm_reset();
++	hdcp = plan->hdcp;
++	start = plan->start;
++	pr_debug("native FRL: 5/1=%02x 5/3=%02x\n", hdcp, start);
++	FRL_STEP(FRL_SEND(audio_mute));
++	FRL_STEP(frl_send_hdcp_mode(hdcp));
++	FRL_STEP(frl_stop_hdcp());
++	FRL_STEP(FRL_SEND(disable_encode));
++	/* Share the initialization that applies the firmware's lane configuration. */
++	FRL_STEP(initIsrForFlava3());
++	FRL_STEP(initDpForFlava3(10));
++	FRL_STEP(FRL_SEND(vsync));
++	FRL_STEP(FRL_SEND(audio_mute));
++	FRL_STEP(FRL_SEND(scdc_read_prep));
++	FRL_STEP(frl_read_tmds_config(&tmds_config));
++	if (tmds_config)
++		FRL_STEP(frl_scdc_write_stopped(0x20, 0x00));
++	FRL_STEP(FRL_SEND(pre));
++	FRL_STEP(FRL_SEND(link_training));
++	FRL_STEP(setHdmiBasicVideoConfigFlava3(mode, config.bpc, config.format == PS5_HDMI_422, &config, bt2020));
++	FRL_STEP(FRL_SEND(phy_1st));
++	FRL_STEP(FRL_SEND(phy_2nd));
++	/* Upload metadata before startup; latch waits require live output. */
++	if (!frame) {
++		hdmi_drm_infoframe_init(&sdr);
++		ret = hdmi_drm_infoframe_pack_only(&sdr, hdr_data, sizeof(hdr_data));
++	} else {
++		ret = hdmi_drm_infoframe_pack_only(frame, hdr_data, sizeof(hdr_data));
++	}
++	if (ret != (int)sizeof(hdr_data)) {
++		ret = -EINVAL;
++		goto fail;
++	}
++	FRL_STEP(frl_upload_hdr(hdr_data, sizeof(hdr_data), generation));
++	FRL_STEP(FRL_SEND(spd));
++	FRL_STEP(frl_set_video_sequence(&config, bt2020, allm));
++	FRL_STEP(allm ? setAllmFlava3(true) : FRL_SEND(mask_7203));
++	/* Keep cleanup armed even if start partially succeeds. */
++	WRITE_ONCE(frl_output_active, true);
++	FRL_STEP(frl_send_start(start));
++	started = jiffies;
++	mutex_lock(&frl_state_lock);
++	start_count = frl_drop_note_start(plan, frl_edid_crc, generation, started);
++	mutex_unlock(&frl_state_lock);
++	WRITE_ONCE(hdcp_abort_until, jiffies + msecs_to_jiffies(HDCP_ABORT_MS));
++	FRL_STEP(FRL_SEND(spd));
++	msleep(1000);
++	if (verify_ms) {
++		ret = frl_wait_link(verify_ms, &link);
++		if (ret == -ETIMEDOUT) {
++			pr_warn("native FRL: no FRL link, 7019 = %02x %u ms after the start; withholding FRL for this sink\n",
++				link, 1000 + verify_ms);
++			/* amdgpu then falls back to a mode that is still offered. */
++			ret = -EIO;
++			goto fail;
++		}
++		if (ret < 0)
++			goto fail;
++		pr_debug("native FRL: link up, 7019 = %02x %d ms after the start\n", link, 1000 + ret);
++	}
++	if (generation != frl_get_sink_generation()) {
++		ret = -ENODEV;
++		goto fail;
++	}
++	/* Set up VRR follow while still muted. */
++	FRL_STEP(vrr_output_started(mode, source_vrr, generation, result));
++	/* An unmute error must take the same recovery path as training errors. */
++	FRL_STEP(sceHdmiDeviceSetVideoMute(0));
++	if (READ_ONCE(frl_recovery))
++		FRL_STEP(frl_verify_output(plan));
++	if (generation != frl_get_sink_generation()) {
++		ret = -ENODEV;
++		goto fail;
++	}
++	hdr_enabled = frame != NULL;
++	bt2020_enabled = bt2020;
++	if (!allm_record(generation, allm, true)) {
++		ret = -ENODEV;
++		goto fail;
++	}
++	if (allm)
++		pr_debug("native FRL: ALLM on\n");
++	pr_info("native FRL: VIC %u, format %u, %u-bit, DP %u kbps, minimum FRL rate %u\n",
++		config.vic, config.format, config.bpc, config.dp_kbps, config.min_rate);
++	mutex_lock(&frl_state_lock);
++	if (frl_edid_valid && generation == frl_sink_generation) {
++		frl_drop.last = *plan;
++		frl_drop.started = started;
++		frl_drop.crc = frl_edid_crc;
++		frl_drop.generation = generation;
++		frl_drop.last_count = start_count;
++		frl_drop.last_valid = true;
++	}
++	mutex_unlock(&frl_state_lock);
++	mutex_unlock(&frl_setup_lock);
++	return 0;
++
++fail:
++	pr_err("native FRL setup failed: %d; leaving video muted\n", ret);
++	/* Always stop the encoder; a failed stop must not permit another FRL start. */
++	cleanup = frl_cleanup();
++	frl_finish_failure(plan, result, cleanup);
++	mutex_unlock(&frl_setup_lock);
++	return ret;
++}
++EXPORT_SYMBOL(ps5_hdmi_apply_plan_result);
++
++int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
++{
++	return ps5_hdmi_apply_plan_result(plan, false, NULL);
++}
++EXPORT_SYMBOL(ps5_hdmi_apply_plan);
++
++#undef FRL_STEP
++#undef FRL_SEND
+diff --git a/drivers/ps5/frl-plan.inc b/drivers/ps5/frl-plan.inc
+new file mode 100644
+index 000000000000..060b4e15e194
+--- /dev/null
++++ b/drivers/ps5/frl-plan.inc
+@@ -0,0 +1,238 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++struct frl_caps {
++	u32 dp_kbps;
++	u32 generation;
++	u32 tmds_khz;
++	u8 sink_rate;
++	u8 converter_rate;
++	u8 formats;
++	u16 rgb_depths;
++	u16 y444_depths;
++	u16 y420_depths;
++	u16 failed_candidates;
++	bool prefer420;
++	u8 preferred_format;
++	bool limited;
++	bool scrambling;
++	bool enabled;
++};
++
++/* Character/line accounting follows AMD's uncompressed FRL capacity model. */
++static bool frl_capacity(const struct drm_display_mode *mode, u8 format, u8 bpc,
++			 u8 rate, u32 *required_kbps, u32 *capacity_kbps)
++{
++	static const u8 lanes[] = { 0, 3, 3, 4, 4, 4, 4 };
++	static const u8 gbps[] = { 0, 3, 6, 6, 8, 10, 12 };
++	u64 clock, chars, available, overhead, audio, blank, active, free, savings;
++	u64 capacity, active_ps, blank_ps, reference_ps, borrowed, average;
++	u32 numerator, denominator;
++
++	if (!rate || rate > 6 || mode->clock <= 0 || mode->clock > 2000000 ||
++	    mode->hdisplay <= 0 || mode->htotal <= mode->hdisplay ||
++	    mode->htotal > 65535 || (bpc != 8 && bpc != 10 && bpc != 12))
++		return false;
++	switch (format) {
++	case PS5_HDMI_RGB:
++	case PS5_HDMI_444:
++		numerator = bpc;
++		denominator = 8;
++		break;
++	case PS5_HDMI_422:
++		/* HDMI packs 4:2:2 in 12-bit containers even at 8/10 bpc. */
++		numerator = denominator = 1;
++		break;
++	case PS5_HDMI_420:
++		numerator = bpc;
++		denominator = 16;
++		break;
++	default:
++		return false;
++	}
++	/* Pixel +0.5%, link -300 ppm, superblock/FEC/map overhead +0.3%. */
++	clock = DIV_ROUND_UP_ULL((u64)mode->clock * 1005, 1000);
++	overhead = DIV_ROUND_UP_ULL((u64)(lanes[rate] * 10 + 345) * 1000000,
++				   10 * (2040 + lanes[rate])) + 3000;
++	chars = (u64)gbps[rate] * 1000000 * lanes[rate] * 9997;
++	capacity = div64_u64(chars * (1000000 - overhead), 180000000000ULL);
++	chars = div64_u64(chars * mode->htotal, clock * 180000);
++	available = div64_u64(chars * (1000000 - overhead), 1000000);
++	/* Reserve eight-channel 192 kHz LPCM plus ACR and audio tolerance. */
++	audio = DIV_ROUND_UP_ULL(195195ULL * mode->htotal, clock * 1000);
++	blank = DIV_ROUND_UP_ULL((u64)(mode->htotal - mode->hdisplay) * numerator,
++				 denominator);
++	active = DIV_ROUND_UP_ULL((u64)mode->hdisplay * numerator, denominator);
++	if (blank < 32 * (1 + audio))
++		return false;
++	free = blank > 32 * (1 + audio) + 7 ? blank - 32 * (1 + audio) - 7 : 0;
++	savings = free * 7 / 8;
++	savings = savings > 4 ? savings - 4 : 0;
++	chars = DIV_ROUND_UP_ULL(active * 3, 2) + blank - savings;
++	if (!capacity || chars > available)
++		return false;
++	/* Check scheduling against the 400-tribyte borrowing limit. */
++	active_ps = DIV_ROUND_UP_ULL(DIV_ROUND_UP_ULL(active * 3, 2) * 1000000000,
++				    capacity);
++	blank_ps = DIV_ROUND_UP_ULL(blank * 1000000000, capacity);
++	reference_ps = div64_u64((u64)(mode->htotal - mode->hdisplay) * 1000000000, clock);
++	if (blank_ps > reference_ps)
++		return false;
++	reference_ps = div64_u64((u64)mode->hdisplay * 1000000000, clock);
++	average = DIV_ROUND_UP_ULL(clock * (active + blank), mode->htotal);
++	borrowed = active_ps > reference_ps ? active_ps - reference_ps : 0;
++	if (DIV_ROUND_UP_ULL(borrowed * average, 1000000000) > 400)
++		return false;
++	*required_kbps = DIV_ROUND_UP_ULL(chars * 16 * clock, mode->htotal);
++	*capacity_kbps = capacity * 16;
++	return true;
++}
++
++static bool frl_profile_config(const struct drm_display_mode *mode,
++			       struct ps5_hdmi_frl_config *config)
++{
++	if (drm_match_cea_mode(mode) == 97) {
++		*config = (struct ps5_hdmi_frl_config) {
++			.vic = 97, .selector = 6, .min_rate = 4,
++		};
++		return true;
++	}
++	return frl_mode_config(mode, 10, config);
++}
++
++/* 4:2:0 carries one chroma pair for each 2x2 pixel block. */
++static bool frl_420_aligned(const struct drm_display_mode *mode)
++{
++	return !(mode->hdisplay & 1) && !(mode->hsync_start & 1) &&
++	       !(mode->hsync_end & 1) && !(mode->htotal & 1) &&
++	       !(mode->vdisplay & 1);
++}
++
++static u64 frl_dp_kbps(const struct drm_display_mode *mode, u8 format, u8 bpc)
++{
++	u64 bits = (u64)mode->clock * bpc;
++
++	if (format == PS5_HDMI_420)
++		return DIV_ROUND_UP_ULL(bits * 3, 2);
++	return bits * (format == PS5_HDMI_422 ? 2 : 3);
++}
++
++static bool frl_plan_valid(const struct ps5_hdmi_plan *plan)
++{
++	struct ps5_hdmi_frl_config profile;
++	const struct ps5_hdmi_frl_config *config = &plan->config;
++	u64 dp;
++
++	if (plan->mode.clock <= 0 || !frl_profile_config(&plan->mode, &profile) ||
++	    config->vic != profile.vic || config->selector != profile.selector ||
++	    config->min_rate != profile.min_rate || config->format > PS5_HDMI_420 ||
++	    plan->input_format != config->format || plan->output_format != config->format ||
++	    (config->bpc != 8 && config->bpc != 10 && config->bpc != 12) ||
++	    (plan->hdr && (config->bpc < 10 ||
++			   plan->metadata.eotf != HDMI_EOTF_SMPTE_ST2084)) ||
++	    (config->format != PS5_HDMI_RGB && !config->limited))
++		return false;
++	if (config->format == PS5_HDMI_420 && !frl_420_aligned(&plan->mode))
++		return false;
++	if (config->vic != 97 && config->format != PS5_HDMI_420 &&
++	    (config->format != PS5_HDMI_422 || config->bpc > 10))
++		return false;
++	dp = frl_dp_kbps(&plan->mode, config->format, config->bpc);
++	return dp <= 25920000 && dp == config->dp_kbps;
++}
++
++/* Prefer full chroma and depth, retaining the existing legal TMDS paths. */
++static enum ps5_hdmi_plan_status
++frl_select_plan(const struct drm_display_mode *mode, const struct frl_caps *caps,
++		unsigned int max_bpc, const struct hdmi_drm_infoframe *metadata,
++		bool bt2020, struct ps5_hdmi_plan *plan)
++{
++	struct ps5_hdmi_plan candidate = { .mode = *mode };
++	enum ps5_hdmi_plan_status reason = PS5_HDMI_PLAN_FORMAT;
++	u64 dp;
++	u8 rate, bpc, format, index, minimum = metadata ? 10 : 8;
++	u8 order[4] = { PS5_HDMI_RGB, PS5_HDMI_444, PS5_HDMI_422, PS5_HDMI_420 };
++
++	if (!caps->enabled)
++		return PS5_HDMI_PLAN_BACKEND;
++	if (caps->sink_rate > 6 || caps->converter_rate > 4)
++		return PS5_HDMI_PLAN_HDMI;
++	if (mode->clock <= 0 || !frl_profile_config(mode, &candidate.config))
++		return PS5_HDMI_PLAN_TIMING;
++	if (max_bpc < minimum || (metadata && metadata->eotf != HDMI_EOTF_SMPTE_ST2084))
++		return PS5_HDMI_PLAN_DEPTH;
++	if (caps->preferred_format == PS5_HDMI_444) {
++		order[0] = PS5_HDMI_444;
++		order[1] = PS5_HDMI_422;
++		order[2] = PS5_HDMI_RGB;
++	}
++	if (caps->prefer420) {
++		memmove(order + 1, order, 3);
++		order[0] = PS5_HDMI_420;
++	}
++	for (index = 0; index < ARRAY_SIZE(order); index++) {
++		format = order[index];
++		if (candidate.config.vic != 97 && format != PS5_HDMI_422 && format != PS5_HDMI_420)
++			continue;
++		if (format == PS5_HDMI_420 && !frl_420_aligned(mode))
++			continue;
++		if (!(caps->formats & BIT(format)))
++			continue;
++		reason = PS5_HDMI_PLAN_DEPTH;
++		for (bpc = max_bpc >= 12 ? 12 : max_bpc >= 10 ? 10 : 8;
++		     bpc >= minimum; bpc -= 2) {
++			if (caps->failed_candidates & frl_failure_bit(format, bpc))
++				continue;
++			if (candidate.config.vic != 97 && format != PS5_HDMI_420 && bpc > 10)
++				continue;
++			if (format == PS5_HDMI_RGB && !(caps->rgb_depths & BIT(bpc)))
++				continue;
++			if (format == PS5_HDMI_444 && !(caps->y444_depths & BIT(bpc)))
++				continue;
++			if (format == PS5_HDMI_420 && !(caps->y420_depths & BIT(bpc)))
++				continue;
++			dp = frl_dp_kbps(mode, format, bpc);
++			if (dp > caps->dp_kbps) {
++				reason = PS5_HDMI_PLAN_DP;
++				continue;
++			}
++			candidate.rate_mask = 0;
++			candidate.frl = format == PS5_HDMI_420 || candidate.config.vic != 97 ||
++					(format != PS5_HDMI_422 && (format != PS5_HDMI_RGB || bpc > 8));
++			if ((u32)mode->clock > caps->tmds_khz || (mode->clock > 340000 && !caps->scrambling))
++				candidate.frl = true;
++			if (!candidate.frl)
++				goto selected;
++			for (rate = candidate.config.min_rate;
++			     rate <= min(caps->sink_rate, caps->converter_rate); rate++) {
++				u32 required, capacity;
++
++				if (!frl_capacity(mode, format, bpc, rate, &required, &capacity))
++					continue;
++				if (!candidate.rate_mask) {
++					candidate.hdmi_kbps = required;
++					candidate.hdmi_capacity_kbps = capacity;
++				}
++				candidate.rate_mask |= BIT(rate);
++			}
++			if (!candidate.rate_mask) {
++				reason = PS5_HDMI_PLAN_HDMI;
++				continue;
++			}
++selected:
++			candidate.config.bpc = bpc;
++			candidate.config.format = format;
++			candidate.config.limited = format == PS5_HDMI_RGB ? caps->limited : true;
++			candidate.config.dp_kbps = dp;
++			candidate.input_format = format;
++			candidate.output_format = format;
++			candidate.generation = caps->generation;
++			candidate.hdr = metadata != NULL;
++			candidate.bt2020 = bt2020;
++			if (metadata)
++				candidate.metadata = *metadata;
++			*plan = candidate;
++			return PS5_HDMI_PLAN_OK;
++		}
++	}
++	return reason;
++}
+diff --git a/drivers/ps5/frl-recovery.inc b/drivers/ps5/frl-recovery.inc
+new file mode 100644
+index 000000000000..a2b12d65a71f
+--- /dev/null
++++ b/drivers/ps5/frl-recovery.inc
+@@ -0,0 +1,78 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Pure candidate accounting; callers hold the connection-state lock. */
++#define FRL_RECOVERY_LIMIT 16
++
++struct frl_failed_candidate {
++	struct drm_display_mode mode;
++	u8 format;
++	u8 bpc;
++	u8 flags;
++};
++
++struct frl_failure_cache {
++	struct frl_failed_candidate candidates[FRL_RECOVERY_LIMIT];
++	u8 count;
++};
++
++static u16 frl_failure_bit(u8 format, u8 bpc)
++{
++	if (format > PS5_HDMI_420 || (bpc != 8 && bpc != 10 && bpc != 12))
++		return 0;
++	return BIT(format * 3 + (bpc - 8) / 2);
++}
++
++static bool frl_recovery_same_mode(const struct drm_display_mode *a,
++				  const struct drm_display_mode *b)
++{
++	return a->clock == b->clock && a->hdisplay == b->hdisplay &&
++	       a->hsync_start == b->hsync_start && a->hsync_end == b->hsync_end &&
++	       a->htotal == b->htotal && a->vdisplay == b->vdisplay &&
++	       a->vsync_start == b->vsync_start && a->vsync_end == b->vsync_end &&
++	       a->vtotal == b->vtotal && a->flags == b->flags &&
++	       a->picture_aspect_ratio == b->picture_aspect_ratio;
++}
++
++static u16 frl_failure_mask(const struct frl_failure_cache *cache,
++			    const struct drm_display_mode *mode, bool hdr,
++			    bool bt2020, bool rgb_limited)
++{
++	u16 mask = 0;
++	unsigned int i;
++
++	for (i = 0; i < cache->count; i++) {
++		const struct frl_failed_candidate *failed = &cache->candidates[i];
++		u8 flags = hdr | bt2020 << 1 |
++			   (failed->format == PS5_HDMI_RGB ? rgb_limited : true) << 2;
++
++		if (failed->flags == flags && frl_recovery_same_mode(mode, &failed->mode))
++			mask |= frl_failure_bit(failed->format, failed->bpc);
++	}
++	return mask;
++}
++
++static bool frl_failure_add(struct frl_failure_cache *cache,
++			    const struct ps5_hdmi_plan *plan)
++{
++	u16 bit = frl_failure_bit(plan->config.format, plan->config.bpc);
++	struct frl_failed_candidate *failed;
++
++	if (!bit)
++		return false;
++	if (frl_failure_mask(cache, &plan->mode, plan->hdr, plan->bt2020,
++			     plan->config.limited) & bit)
++		return true;
++	if (cache->count == FRL_RECOVERY_LIMIT)
++		return false;
++	failed = &cache->candidates[cache->count++];
++	failed->mode = plan->mode;
++	failed->format = plan->config.format;
++	failed->bpc = plan->config.bpc;
++	failed->flags = plan->hdr | plan->bt2020 << 1 | plan->config.limited << 2;
++	return true;
++}
++
++/* Zero means no current rate report; a positive report must fit the plan. */
++static bool frl_reported_rate_valid(u8 rate, u8 permitted)
++{
++	return !rate || (rate <= 4 && permitted & BIT(rate));
++}
+diff --git a/drivers/ps5/frl-verde.inc b/drivers/ps5/frl-verde.inc
+new file mode 100644
+index 000000000000..ae27ed77da64
+--- /dev/null
++++ b/drivers/ps5/frl-verde.inc
+@@ -0,0 +1,207 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* FRL setup for VERDE, in the order the PS5 OS uses. */
++
++/* Turn the commands queued since i2c_init() into registered sequence @id. */
++static int verde_register_sequence(u8 id)
++{
++	u8 seq[255];
++	size_t len = i2c_ctx.msg_cur - i2c_ctx.msg_buf;
++
++	if (len > sizeof(seq)) {
++		mutex_unlock(&i2c_lock);
++		return -E2BIG;
++	}
++	seq[0] = id;
++	seq[1] = len;
++	seq[2] = i2c_ctx.msg_hdr->count;
++	seq[3] = 0;
++	memcpy(seq + 4, i2c_ctx.msg_buf + 4, len - 4);
++	i2c_ctx.msg_cur = i2c_ctx.msg_buf + sizeof(*i2c_ctx.msg_hdr);
++	i2c_ctx.msg_hdr->count = 0;
++	i2c_cmd_4_16(seq, len);
++	return i2c_exec();
++}
++
++/* Sequence 0x84: the HDMI side, run by the firmware after training. */
++static int verde_frl_output_sequence(bool vrr)
++{
++	i2c_init(0);
++	i2c_waitset(0x102, 0x01);
++	i2c_cmd_2_1(0x13, 0x10);
++	queueVerdeAudio();
++	i2c_cmd_2_1(0x9200, vrr);
++	i2c_cmd_2_1(0x109, 0x04);
++	i2c_waitclear(0x108, 0x10);
++	i2c_mask(0x108, 0x11, 0x17);
++	i2c_waitset(0x13, 0x40);
++	i2c_cmd_2_1(0x13, 0x40);
++	i2c_cmd_3_5(0x4001, 0x03);
++	i2c_cmd_2_1(0x11, 0x01);
++	return verde_register_sequence(0x84);
++}
++
++/* Sequence 0x8a: InfoFrames and packet enables, then unmute. */
++static int verde_frl_packet_sequence(const struct ps5_hdmi_plan *plan, bool vrr, bool allm)
++{
++	const struct ps5_hdmi_frl_config *config = &plan->config;
++	u8 avi[18], packets[10], depth[9], drm[HDMI_INFOFRAME_SIZE(DRM)];
++	bool rgb = config->format == PS5_HDMI_RGB;
++
++	if (plan->hdr && hdmi_drm_infoframe_pack_only(&plan->metadata, drm, sizeof(drm)) !=
++	    sizeof(drm))
++		return -EINVAL;
++	verde_avi(avi, config->vic, config->format, plan->bt2020, config->limited);
++	verde_packets(packets, allm, plan->hdr, rgb && config->bpc > 8);
++	verde_depth(depth, config->bpc, config->format, true);
++
++	i2c_init(0);
++	i2c_begin_block();
++	i2c_write_data(0x3058, avi, sizeof(avi));
++	i2c_write_data(0x31d0, (u8 *)verde_spd, sizeof(verde_spd));
++	if (plan->hdr)
++		i2c_write_data(0x3102, drm + 1, sizeof(drm) - 1);
++	i2c_end_block();
++	i2c_begin_block();
++	if (allm)
++		i2c_write_data(0x30e0, (u8 *)verde_hf_vsif, sizeof(verde_hf_vsif));
++	i2c_write_data(0x3033, depth, sizeof(depth));
++	i2c_write_data(0x307a, (u8[]){0x01, 0x0a, 0x70, 0x01, 0x00, 0x00, 0x00, 0x00}, 8);
++	if (vrr)
++		queueVerdeVrr(0, true);
++	i2c_write_data(0x3000, packets, sizeof(packets));
++	i2c_end_block();
++	i2c_cmd_2_1(0x300a, 0x01);
++	i2c_waitset(0x13, 0x80);
++	i2c_cmd_2_1(0x13, 0x80);
++	if (vrr) {
++		i2c_cmd_2_1(0x3261, 0x01);
++		i2c_cmd_2_1(0x3262, 0x02);
++		i2c_cmd_2_1(0x300a, 0x01);
++		i2c_waitset(0x13, 0x80);
++		i2c_cmd_2_1(0x13, 0x80);
++	}
++	i2c_mask(0x105, 0x01, 0x03);
++	return verde_register_sequence(0x8a);
++}
++
++/*
++ * Event 3 carries the sink's BKSV, so it may not come with HDCP off. A
++ * timeout is a failure only after verde_hdcp turned HDCP on.
++ */
++static int verde_wait_link(const struct ps5_hdmi_plan *plan)
++{
++	unsigned long start = jiffies;
++	int mode = READ_ONCE(verde_hdcp_sent);
++	bool up;
++
++	up = wait_for_completion_timeout(&verde_link_up,
++					 msecs_to_jiffies(plan->verify_ms + 1500));
++	if (plan->generation != frl_get_sink_generation())
++		return -ENODEV;
++	if (up) {
++		pr_info("verde FRL: link up (event 3) after %u ms\n",
++			jiffies_to_msecs(jiffies - start));
++		return 0;
++	}
++	if (mode == 0 || mode == 2) {
++		pr_warn("verde FRL: no event 3 %u ms after the start\n", plan->verify_ms + 1500);
++		return -EIO;
++	}
++	pr_info("verde FRL: no event 3 %u ms after the start; HDCP may be off\n",
++		plan->verify_ms + 1500);
++	return 0;
++}
++
++static int verde_apply_plan(const struct ps5_hdmi_plan *plan, bool source_vrr,
++			    struct ps5_hdmi_setup_result *result)
++{
++	const struct drm_display_mode *mode = &plan->mode;
++	const struct ps5_hdmi_frl_config *config = &plan->config;
++	unsigned int generation = plan->generation;
++	u8 status = 0;
++	bool vrr, allm;
++	int ret;
++
++	mutex_lock(&frl_setup_lock);
++	if (generation != frl_get_sink_generation()) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (frl_sink_failed()) {
++		pr_info("verde FRL: not started, it failed earlier for this sink\n");
++		ret = -EIO;
++		goto out;
++	}
++	vrr = ps5_hdmi_vrr_allowed(mode);
++	if (source_vrr && !vrr) {
++		ret = -ENODEV;
++		if (vrr_fail_generation(generation)) {
++			result->generation = generation;
++			result->retry_fixed = true;
++			ret = -EAGAIN;
++		}
++		goto out;
++	}
++	allm = allm_wanted();
++	ret = frl_reg_read(0xf3, 1, &status);
++	if (ret)
++		goto fail;
++	initVerdeStatus(status);
++	sceHdmiSetAudioMute(1);
++	linkConfigVerde(mode);
++	ret = verde_frl_output_sequence(vrr);
++	if (ret)
++		goto fail;
++	ret = verde_frl_packet_sequence(plan, vrr, allm);
++	if (ret)
++		goto fail;
++	ret = configDpLinkTrainingVerde(vrr);
++	if (ret)
++		goto fail;
++	if (generation != frl_get_sink_generation()) {
++		ret = -ENODEV;
++		goto out;
++	}
++	reinit_completion(&verde_link_up);
++	i2c_init(0);
++	i2c_mask(0x104, 0x02, 0x02);
++	i2c_cmd_5_3(0x02);
++	ret = i2c_exec();
++	if (ret)
++		goto fail;
++	verde_arm_hotplug_guard();
++	ret = verde_wait_link(plan);
++	if (ret == -ENODEV)
++		goto out;
++	if (ret)
++		goto fail;
++
++	mutex_lock(&verde_if_lock);
++	verde_if.valid = READ_ONCE(verde_infoframes);
++	verde_if.vic = config->vic;
++	verde_if.format = config->format;
++	verde_if.limited = config->limited;
++	verde_if.bt2020 = plan->bt2020;
++	verde_if.hdr = plan->hdr;
++	if (plan->hdr)
++		verde_if.frame = plan->metadata;
++	verde_avi(verde_if.avi, verde_if.vic, verde_if.format, verde_if.bt2020, verde_if.limited);
++	verde_if.drm_sent = plan->hdr &&
++		hdmi_drm_infoframe_pack_only(&plan->metadata, verde_if.drm,
++					     sizeof(verde_if.drm)) == sizeof(verde_if.drm);
++	mutex_unlock(&verde_if_lock);
++	allm_record(generation, allm, true);
++	WRITE_ONCE(vrr_setup_pending, false);
++	pr_info("verde FRL: VIC %u, format %u, %u-bit%s%s%s\n", config->vic, config->format,
++		config->bpc, plan->hdr ? ", HDR" : "", vrr ? ", VRR" : "", allm ? ", ALLM" : "");
++	mutex_unlock(&frl_setup_lock);
++	return 0;
++
++fail:
++	pr_err("verde FRL setup failed: %d\n", ret);
++	initVerde();
++	frl_finish_failure(plan, result, 0);
++out:
++	mutex_unlock(&frl_setup_lock);
++	return ret;
 +}
 diff --git a/drivers/ps5/gpufreq.c b/drivers/ps5/gpufreq.c
 new file mode 100644
@@ -14394,7 +16630,7 @@ index 000000000000..aaa2b8a04f3f
 +}
 +EXPORT_SYMBOL(ps5_gpufreq_register);
 diff --git a/drivers/ps5/hdmi.c b/drivers/ps5/hdmi.c
-new file mode 100755
+new file mode 100644
 index 000000000000..fc17b931e6bb
 --- /dev/null
 +++ b/drivers/ps5/hdmi.c
@@ -19485,7 +21721,7 @@ index 000000000000..97f54b0bf3b4
 +MODULE_DESCRIPTION("PlayStation 5 MP1 SMU driver");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/ps5/ps5-cec.c b/drivers/ps5/ps5-cec.c
-new file mode 100755
+new file mode 100644
 index 000000000000..79d4f8e5103d
 --- /dev/null
 +++ b/drivers/ps5/ps5-cec.c
@@ -27310,7 +29546,7 @@ index 000000000000..4fdb984c3da6
 +    unmap_bar();
 +}
 diff --git a/drivers/usb/host/xhci-ps5.h b/drivers/usb/host/xhci-ps5.h
-new file mode 100755
+new file mode 100644
 index 000000000000..922462c2f27d
 --- /dev/null
 +++ b/drivers/usb/host/xhci-ps5.h
@@ -27367,6 +29603,25 @@ index c7bfa7f028d3..71877c71cfc0 100644
  
  	unsigned int		num_active_eps;
  	unsigned int		limit_active_eps;
+diff --git a/include/linux/blkdev.h b/include/linux/blkdev.h
+index b5d247474e77..0435e2c31a3b 100644
+--- a/include/linux/blkdev.h
++++ b/include/linux/blkdev.h
+@@ -1007,9 +1007,14 @@ bool disk_check_media_change(struct gendisk *disk);
+ void set_capacity(struct gendisk *disk, sector_t size);
+ 
+ #ifdef CONFIG_BLOCK_HOLDER_DEPRECATED
++int disk_uses_device(struct gendisk *disk, struct device *ancestor);
+ int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk);
+ void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk);
+ #else
++static inline int disk_uses_device(struct gendisk *disk, struct device *ancestor)
++{
++	return -EOPNOTSUPP;
++}
+ static inline int bd_link_disk_holder(struct block_device *bdev,
+ 				      struct gendisk *disk)
+ {
 diff --git a/include/linux/cpu.h b/include/linux/cpu.h
 index 9b6b0d87fdb0..2048ab975ec8 100644
 --- a/include/linux/cpu.h
@@ -27414,7 +29669,7 @@ index 63774ae2bf71..3806c533892c 100644
  /* Winbond have two vendor IDs! See 0x10ad as well */
  #define PCI_VENDOR_ID_WINBOND2		0x1050
 diff --git a/include/linux/ps5.h b/include/linux/ps5.h
-new file mode 100755
+new file mode 100644
 index 000000000000..2d2f88c972ed
 --- /dev/null
 +++ b/include/linux/ps5.h
@@ -28057,2258 +30312,3 @@ index 7d3f2b603078..74bfc5aebe36 100644
  	{ PCI_VDEVICE(ATI, 0x157a),
  	  .driver_data = AZX_DRIVER_ATIHDMI_NS | AZX_DCAPS_PRESET_ATI_HDMI_NS },
  	{ PCI_VDEVICE(ATI, 0x15b3),
-diff --git a/drivers/ps5/frl-detect.inc b/drivers/ps5/frl-detect.inc
-new file mode 100644
-index 000000000000..46fd8119d33d
---- /dev/null
-+++ b/drivers/ps5/frl-detect.inc
-@@ -0,0 +1,260 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/*
-+ * EDID inputs for the 4K120 decision, and the decision itself. No IC access.
-+ */
-+
-+/* YCbCr 4:2:2 in any CTA block. DRM keeps only the last block's flags. */
-+static bool edid_cta_ycbcr422(const u8 *edid, size_t size)
-+{
-+	size_t off;
-+
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH)
-+		if (edid[off] == 0x02 && edid[off + 3] & 0x10)
-+			return true;
-+	return false;
-+}
-+
-+static bool edid_cta_ycbcr444(const u8 *edid, size_t size)
-+{
-+	size_t off;
-+
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH)
-+		if (edid[off] == 0x02 && edid[off + 3] & 0x20)
-+			return true;
-+	return false;
-+}
-+
-+#define Y420_ONLY BIT(0)
-+#define Y420_ALSO BIT(1)
-+#define Y420_NORMAL BIT(2)
-+
-+static u8 edid_svd_vic(u8 svd)
-+{
-+	return (svd <= 64 || (svd >= 129 && svd <= 192)) ? svd & 127 : svd;
-+}
-+
-+/* A capability map indexes the VDBs in its own CTA extension. */
-+static void edid_cta_y420(const u8 *edid, size_t size, u8 modes[256])
-+{
-+	size_t off, i, j;
-+
-+	memset(modes, 0, 256);
-+	if (size < EDID_LENGTH)
-+		return;
-+	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
-+		const u8 *blk = edid + off;
-+		u8 vics[123], count = 0, sum = 0, end = blk[2];
-+
-+		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
-+			continue;
-+		for (i = 0; i < EDID_LENGTH; i++)
-+			sum += blk[i];
-+		if (sum)
-+			continue;
-+		/* Validate the complete collection before granting any capabilities. */
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31))
-+			if (i + 1 + (blk[i] & 31) > end)
-+				break;
-+		if (i != end)
-+			continue;
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
-+			u8 tag = blk[i] >> 5, len = blk[i] & 31;
-+
-+			if (tag == 2)
-+				for (j = 1; j <= len; j++) {
-+					u8 vic = edid_svd_vic(blk[i + j]);
-+
-+					vics[count++] = vic;
-+					modes[vic] |= Y420_NORMAL;
-+				}
-+			if (tag == 7 && len >= 1 && blk[i + 1] == 0x0e)
-+				for (j = 2; j <= len; j++)
-+					modes[edid_svd_vic(blk[i + j])] |= Y420_ONLY;
-+		}
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
-+			u8 len = blk[i] & 31;
-+
-+			if (blk[i] >> 5 != 7 || len < 1 || blk[i + 1] != 0x0f)
-+				continue;
-+			for (j = 0; j < count; j++)
-+				if (len == 1 || (j / 8 < len - 1 &&
-+						blk[i + 2 + j / 8] & BIT(j % 8)))
-+					modes[vics[j]] |= Y420_ALSO;
-+		}
-+	}
-+	for (i = 0; i < 256; i++) {
-+		if (modes[i] & Y420_ONLY && modes[i] & Y420_NORMAL)
-+			modes[i] |= Y420_ALSO;
-+		modes[i] &= modes[i] & Y420_NORMAL ? Y420_ALSO : Y420_ONLY | Y420_ALSO;
-+	}
-+	modes[0] = 0;
-+}
-+
-+/* Max_FRL_Rate and DSC_Max_FRL_Rate of the HF-VSDB or HF-SCDB, for the log. */
-+static void edid_hf_frl(const u8 *edid, size_t size, u8 *max_frl, u8 *dsc_frl)
-+{
-+	size_t off, i;
-+
-+	*max_frl = *dsc_frl = 0;
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
-+		const u8 *blk = edid + off;
-+		u8 end = blk[2];
-+
-+		if (blk[0] != 0x02 || end > EDID_LENGTH - 1)
-+			continue;
-+		for (i = 4; i < end; i += 1 + (blk[i] & 0x1f)) {
-+			u8 tag = blk[i] >> 5, len = blk[i] & 0x1f;
-+			bool vsdb, scdb;
-+
-+			if (i + 1 + len > end)
-+				break;
-+			if (len < 7)
-+				continue;
-+			vsdb = tag == 3 && blk[i + 1] == 0xd8 && blk[i + 2] == 0x5d && blk[i + 3] == 0xc4;
-+			scdb = tag == 7 && blk[i + 1] == 0x79;
-+			if (!vsdb && !scdb)
-+				continue;
-+			/* Version is at +4 and Max_FRL_Rate at +7 in either block. */
-+			*max_frl = blk[i + 7] >> 4;
-+			if (len >= 12)
-+				*dsc_frl = blk[i + 12] >> 4;
-+			return;
-+		}
-+	}
-+}
-+
-+/* ALLM in the HF-VSDB or HF-SCDB: bit 1 of the byte at +8 in either block. */
-+static bool edid_hf_allm(const u8 *edid, size_t size)
-+{
-+	size_t off, i;
-+	bool found = false;
-+
-+	if (size < EDID_LENGTH)
-+		return false;
-+	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
-+		const u8 *blk = edid + off;
-+		u8 end = blk[2], sum = 0;
-+
-+		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
-+			continue;
-+		for (i = 0; i < EDID_LENGTH; i++)
-+			sum += blk[i];
-+		if (sum)
-+			continue;
-+		/* Validate the whole collection before trusting any capability in it. */
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31))
-+			if (i + 1 + (blk[i] & 31) > end)
-+				break;
-+		if (i != end)
-+			continue;
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
-+			u8 tag = blk[i] >> 5, len = blk[i] & 31;
-+
-+			if ((tag == 3 && len >= 3 && blk[i + 1] == 0xd8 &&
-+			     blk[i + 2] == 0x5d && blk[i + 3] == 0xc4) ||
-+			    (tag == 7 && len >= 1 && blk[i + 1] == 0x79)) {
-+				if (len < 8 || !(blk[i + 8] & BIT(1)))
-+					return false;
-+				found = true;
-+			}
-+		}
-+	}
-+	return found;
-+}
-+
-+/* HDMI VRR in the HF-VSDB or HF-SCDB: a nonzero VRRmax at +9 and +10. */
-+static bool edid_hf_vrr(const u8 *edid, size_t size)
-+{
-+	size_t off, i;
-+
-+	if (size < EDID_LENGTH)
-+		return false;
-+	size = min(size, (size_t)(edid[126] + 1) * EDID_LENGTH);
-+	for (off = EDID_LENGTH; off + EDID_LENGTH <= size; off += EDID_LENGTH) {
-+		const u8 *blk = edid + off;
-+		u8 end = blk[2], sum = 0;
-+
-+		if (blk[0] != 2 || blk[1] < 3 || end < 4 || end > 127)
-+			continue;
-+		for (i = 0; i < EDID_LENGTH; i++)
-+			sum += blk[i];
-+		if (sum)
-+			continue;
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31))
-+			if (i + 1 + (blk[i] & 31) > end)
-+				break;
-+		if (i != end)
-+			continue;
-+		for (i = 4; i < end; i += 1 + (blk[i] & 31)) {
-+			u8 tag = blk[i] >> 5, len = blk[i] & 31;
-+
-+			if (((tag == 3 && len >= 3 && blk[i + 1] == 0xd8 &&
-+			      blk[i + 2] == 0x5d && blk[i + 3] == 0xc4) ||
-+			     (tag == 7 && len >= 1 && blk[i + 1] == 0x79)) &&
-+			    len >= 10 && ((blk[i + 9] & 0xc0) || blk[i + 10]))
-+				return true;
-+		}
-+	}
-+	return false;
-+}
-+
-+/* Manufacturer ID and product code, for the log. */
-+static void edid_vendor(const u8 *edid, char id[4], u16 *product)
-+{
-+	u16 v = edid[8] << 8 | edid[9];
-+
-+	id[0] = '@' + (v >> 10 & 0x1f);
-+	id[1] = '@' + (v >> 5 & 0x1f);
-+	id[2] = '@' + (v & 0x1f);
-+	id[3] = '\0';
-+	*product = edid[10] | edid[11] << 8;
-+}
-+
-+enum frl_reason {
-+	FRL_OK,
-+	FRL_NO_LANES,
-+	FRL_NO_422,
-+	FRL_FAILED,
-+	FRL_LOW_RATE,
-+};
-+
-+static const char *const frl_reasons[] = {
-+	[FRL_OK] = "offered",
-+	[FRL_NO_LANES] = "withheld: the EDID has no FRL at 4 lanes x 8 Gbps",
-+	[FRL_NO_422] = "withheld: the EDID has no YCbCr 4:2:2",
-+	[FRL_FAILED] = "withheld: FRL setup failed on this connection (frl_failed)",
-+	[FRL_LOW_RATE] = "withheld: the IC reports an FRL rate below 4",
-+};
-+
-+struct frl_inputs {
-+	u8 lanes, rate_per_lane;	/* from the EDID, as DRM parses it */
-+	bool ycbcr422, failed;
-+	u8 rate, rate_max;		/* EDID notification byte 0 bits 3:1, now and on this connection */
-+	u8 min_rate;		/* Zero keeps the original uncompressed rate-4 requirement. */
-+};
-+
-+/*
-+ * The IC's reported FRL rate for this sink must be 4 or
-+ * more. Failed connections are withheld until unplug or an explicit reset
-+ * through frl_failed.
-+ */
-+static enum frl_reason frl_4k120_reason(const struct frl_inputs *in)
-+{
-+	static const u8 lanes[] = {0, 3, 3, 4, 4, 4, 4};
-+	static const u8 gbps[] = {0, 3, 6, 6, 8, 10, 12};
-+	u8 minimum = in->min_rate ?: 4;
-+
-+	/* FLAVA3's uncompressed path is currently limited to FRL rate 4. */
-+	if (minimum > 4 || in->lanes > 4 || in->lanes < lanes[minimum] ||
-+	    in->rate_per_lane < gbps[minimum])
-+		return FRL_NO_LANES;
-+	if (!in->ycbcr422)
-+		return FRL_NO_422;
-+	if (in->failed)
-+		return FRL_FAILED;
-+	if (in->rate < minimum)
-+		return FRL_LOW_RATE;
-+	return FRL_OK;
-+}
-diff --git a/drivers/ps5/frl-native-msgs.h b/drivers/ps5/frl-native-msgs.h
-new file mode 100644
-index 000000000000..f7a470b62f5c
---- /dev/null
-+++ b/drivers/ps5/frl-native-msgs.h
-@@ -0,0 +1,112 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/* Shared FLAVA3 FRL setup messages. */
-+static const u8 msg_audio_mute[] = {
-+	0x04, 0x0d, 0x00, 0x01, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70, 0xa8, 0x04,
-+	0x04,
-+};
-+
-+static const u8 msg_hdcp_mode[] = {
-+	0x04, 0x12, 0x00, 0x02, 0x05, 0x05, 0x01, 0x01, 0x02, 0x02, 0x09, 0x03,
-+	0x01, 0x01, 0x70, 0x21, 0x00, 0xf0,
-+};
-+
-+static const u8 msg_disable_encode[] = {
-+	0x04, 0x55, 0x00, 0x0a, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70, 0x5f, 0x80,
-+	0x80, 0x05, 0x05, 0x03, 0x01, 0x00, 0x02, 0x09, 0x03, 0x01, 0x01, 0x70,
-+	0x21, 0x00, 0xf0, 0x02, 0x08, 0x01, 0x01, 0x01, 0x7a, 0x88, 0xff, 0x03,
-+	0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01, 0x02, 0x08, 0x01, 0x01, 0x01,
-+	0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff, 0x02,
-+	0x09, 0x03, 0x01, 0x01, 0x74, 0x19, 0x05, 0x07, 0x02, 0x09, 0x03, 0x01,
-+	0x01, 0x7a, 0x8b, 0x00, 0x07, 0x03, 0x08, 0x01, 0x01, 0x00, 0x64, 0x00,
-+	0x00,
-+};
-+
-+static const u8 msg_vsync[] = {
-+	0x01, 0x1e, 0x00, 0x01, 0x02, 0x1a, 0x02, 0x05, 0x01, 0x10, 0x47, 0x00,
-+	0x01, 0x60, 0x64, 0x01, 0x02, 0x60, 0x0c, 0x01, 0x00, 0x01, 0x6c, 0x07,
-+	0x00, 0x02, 0x72, 0x14, 0x00, 0x00,
-+};
-+
-+static const u8 msg_scdc_read_prep[] = {
-+	0x04, 0x57, 0x00, 0x09, 0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x19, 0x05,
-+	0x01, 0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff,
-+	0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00, 0x01, 0x7a, 0x88, 0xff,
-+	0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01, 0x02, 0x08, 0x02, 0x01,
-+	0x01, 0x7a, 0x8b, 0x05, 0x03, 0x08, 0x01, 0x01, 0x00, 0x14, 0x00, 0x00,
-+	0x02, 0x0b, 0x02, 0x01, 0x04, 0x7a, 0x80, 0xa9, 0x20, 0x00, 0x81, 0x03,
-+	0x08, 0x02, 0x01, 0x00, 0x7a, 0x84, 0xa0, 0x03, 0x08, 0x03, 0x01, 0x00,
-+	0x7a, 0x84, 0x01,
-+};
-+
-+static const u8 msg_pre[] = {
-+	0x01, 0x24, 0x00, 0x01, 0x02, 0x20, 0x02, 0x06, 0x02, 0x62, 0x24, 0x00,
-+	0x01, 0x01, 0x10, 0x47, 0x00, 0x04, 0x10, 0x50, 0x00, 0x00, 0x00, 0x00,
-+	0x01, 0x72, 0x15, 0x00, 0x01, 0x70, 0x77, 0x00, 0x01, 0x70, 0x79, 0x80,
-+};
-+
-+static const u8 msg_link_training[] = {
-+	0x01, 0x6d, 0x00, 0x0c, 0x02, 0x0f, 0x02, 0x02, 0x02, 0x60, 0x0c, 0x01,
-+	0x00, 0x03, 0x6c, 0x00, 0x1e, 0x84, 0x00, 0x02, 0x09, 0x03, 0x01, 0x01,
-+	0x60, 0x05, 0x01, 0x01, 0x03, 0x08, 0x01, 0x01, 0x00, 0x02, 0x00, 0x00,
-+	0x02, 0x09, 0x03, 0x01, 0x01, 0x60, 0x06, 0x04, 0x04, 0x03, 0x08, 0x01,
-+	0x01, 0x00, 0x02, 0x00, 0x00, 0x02, 0x08, 0x02, 0x01, 0x01, 0x6a, 0x03,
-+	0x47, 0x03, 0x08, 0x01, 0x01, 0x00, 0x0a, 0x00, 0x00, 0x03, 0x08, 0x02,
-+	0x01, 0x00, 0x60, 0xf8, 0xff, 0x03, 0x08, 0x02, 0x01, 0x00, 0x60, 0xf9,
-+	0x01, 0x02, 0x08, 0x02, 0x01, 0x01, 0x6a, 0x01, 0x4d, 0x03, 0x08, 0x02,
-+	0x01, 0x00, 0x60, 0xf9, 0x1a, 0x03, 0x08, 0x02, 0x01, 0x00, 0x60, 0x83,
-+	0x02,
-+};
-+
-+static const u8 msg_phy_1st[] = {
-+	0x00, 0x98, 0x00, 0x02, 0x02, 0x8f, 0x02, 0x21, 0x01, 0x70, 0x22, 0x03,
-+	0x01, 0x70, 0x30, 0x40, 0x02, 0x70, 0x24, 0x04, 0x54, 0x01, 0x70, 0x30,
-+	0x41, 0x02, 0x70, 0x24, 0x04, 0x54, 0x01, 0x70, 0x30, 0x42, 0x02, 0x70,
-+	0x24, 0x04, 0x34, 0x01, 0x70, 0x30, 0x43, 0x02, 0x70, 0x24, 0x04, 0x34,
-+	0x01, 0x70, 0x30, 0x04, 0x02, 0x70, 0x24, 0x04, 0x71, 0x01, 0x70, 0x30,
-+	0x14, 0x01, 0x70, 0x25, 0x71, 0x01, 0x70, 0x30, 0x24, 0x01, 0x70, 0x25,
-+	0x70, 0x01, 0x70, 0x30, 0x34, 0x01, 0x70, 0x25, 0x77, 0x01, 0x70, 0x30,
-+	0x05, 0x02, 0x70, 0x24, 0x04, 0x71, 0x01, 0x70, 0x30, 0x15, 0x01, 0x70,
-+	0x25, 0x71, 0x01, 0x70, 0x30, 0x25, 0x01, 0x70, 0x25, 0x70, 0x01, 0x70,
-+	0x30, 0x35, 0x01, 0x70, 0x25, 0x77, 0x01, 0x70, 0x30, 0x06, 0x02, 0x70,
-+	0x24, 0x04, 0x71, 0x01, 0x70, 0x30, 0x16, 0x01, 0x70, 0x25, 0x70, 0x01,
-+	0x70, 0x30, 0x26, 0x01, 0x70, 0x25, 0x70, 0x01, 0x70, 0x30, 0x36, 0x01,
-+	0x70, 0x25, 0x77, 0x05, 0x05, 0x03, 0x01, 0x00,
-+};
-+
-+static const u8 msg_phy_2nd[] = {
-+	0x00, 0xa0, 0x00, 0x01, 0x02, 0x9c, 0x02, 0x26, 0x01, 0x70, 0x30, 0x47,
-+	0x01, 0x70, 0x24, 0x04, 0x01, 0x70, 0x25, 0x37, 0x01, 0x70, 0x27, 0x17,
-+	0x01, 0x70, 0x30, 0x37, 0x01, 0x70, 0x25, 0x71, 0x01, 0x70, 0x27, 0x14,
-+	0x01, 0x70, 0x30, 0x48, 0x01, 0x70, 0x24, 0x04, 0x01, 0x70, 0x25, 0x37,
-+	0x01, 0x70, 0x27, 0x17, 0x01, 0x70, 0x30, 0x38, 0x01, 0x70, 0x25, 0x77,
-+	0x01, 0x70, 0x27, 0x14, 0x01, 0x70, 0x30, 0x49, 0x01, 0x70, 0x24, 0x01,
-+	0x01, 0x70, 0x30, 0x19, 0x01, 0x70, 0x26, 0xcc, 0x01, 0x70, 0x30, 0x29,
-+	0x01, 0x70, 0x26, 0xdd, 0x01, 0x70, 0x30, 0x39, 0x01, 0x70, 0x26, 0xef,
-+	0x01, 0x70, 0x30, 0x4a, 0x01, 0x70, 0x24, 0x01, 0x01, 0x70, 0x30, 0x1a,
-+	0x01, 0x70, 0x26, 0xcc, 0x01, 0x70, 0x30, 0x2a, 0x01, 0x70, 0x26, 0xdd,
-+	0x01, 0x70, 0x30, 0x3a, 0x01, 0x70, 0x26, 0xef, 0x01, 0x70, 0x30, 0x4b,
-+	0x01, 0x70, 0x24, 0x01, 0x01, 0x70, 0x30, 0x1b, 0x01, 0x70, 0x26, 0xcc,
-+	0x01, 0x70, 0x30, 0x2b, 0x01, 0x70, 0x26, 0xdd, 0x01, 0x70, 0x30, 0x3b,
-+	0x01, 0x70, 0x26, 0xef,
-+};
-+
-+static const u8 msg_spd[] = {
-+	0x01, 0x27, 0x00, 0x02, 0x02, 0x1b, 0x02, 0x04, 0x04, 0x72, 0x44, 0x53,
-+	0x43, 0x45, 0x49, 0x05, 0x72, 0x4c, 0x50, 0x53, 0x35, 0x00, 0x00, 0x01,
-+	0x72, 0x5c, 0x08, 0x01, 0x72, 0x04, 0x20, 0x03, 0x08, 0x03, 0x01, 0x00,
-+	0x72, 0x04, 0x80,
-+};
-+
-+static const u8 msg_mask_7203[] = {
-+	0x01, 0x0d, 0x00, 0x01, 0x02, 0x09, 0x03, 0x01, 0x01, 0x72, 0x03, 0x00,
-+	0x80,
-+};
-+
-+static const u8 msg_frl_start[] = {
-+	0x01, 0x3d, 0x00, 0x06, 0x02, 0x10, 0x02, 0x03, 0x01, 0x70, 0x5f, 0x80,
-+	0x01, 0x74, 0x19, 0x05, 0x01, 0x74, 0x0a, 0xff, 0x03, 0x08, 0x03, 0x01,
-+	0x00, 0x74, 0x0a, 0xff, 0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00,
-+	0x01, 0x7a, 0x88, 0xff, 0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
-+	0x02, 0x08, 0x02, 0x01, 0x01, 0x7a, 0x8b, 0x05, 0x05, 0x05, 0x03, 0x01,
-+	0x02,
-+};
-diff --git a/drivers/ps5/frl-native.inc b/drivers/ps5/frl-native.inc
-new file mode 100644
-index 000000000000..169cfec8c5c1
---- /dev/null
-+++ b/drivers/ps5/frl-native.inc
-@@ -0,0 +1,431 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/* Native FRL setup for FLAVA3. */
-+#include "frl-native-msgs.h"
-+
-+static DEFINE_MUTEX(frl_setup_lock);
-+
-+static int frl_query(const u8 *body, size_t len, u8 *reply, size_t reply_len)
-+{
-+	struct icc_msg *msg;
-+	int ret;
-+
-+	if (len > ICC_MSG_MAX_SIZE - sizeof(*msg) ||
-+	    reply_len > ICC_MSG_MAX_SIZE - sizeof(*msg))
-+		return -EINVAL;
-+	msg = kzalloc(ICC_MSG_MAX_SIZE, GFP_KERNEL);
-+	if (!msg)
-+		return -ENOMEM;
-+	msg->service_id = ICC_SERVICE_ID_HDMI;
-+	msg->length = sizeof(*msg) + len;
-+	memcpy(msg->data, body, len);
-+	ret = icc_query((u8 *)msg, (u8 *)msg);
-+	if (!ret && (msg->service_id != ICC_SERVICE_ID_HDMI || msg->msg_type != 0x4000 ||
-+		     msg->length < sizeof(*msg) + max_t(size_t, reply_len, 2) ||
-+		     msg->length > ICC_MSG_MAX_SIZE))
-+		ret = -EPROTO;
-+	if (!ret && (msg->data[0] || msg->data[1]))
-+		ret = -EIO;
-+	if (!ret && reply)
-+		memcpy(reply, msg->data, reply_len);
-+	kfree(msg);
-+	return ret;
-+}
-+
-+#define FRL_SEND(name) frl_query(msg_##name, sizeof(msg_##name), NULL, 0)
-+#define FRL_STEP(expr) do { \
-+	if (generation != frl_get_sink_generation()) { \
-+		ret = -ENODEV; \
-+		goto fail; \
-+	} \
-+	ret = (expr); \
-+	if (ret) \
-+		goto fail; \
-+} while (0)
-+
-+static int frl_stop_hdcp(void)
-+{
-+	struct icc_msg *msg;
-+	int ret;
-+
-+	msg = kzalloc(ICC_MSG_MAX_SIZE, GFP_KERNEL);
-+	if (!msg)
-+		return -ENOMEM;
-+	msg->service_id = ICC_SERVICE_ID_GENERAL;
-+	msg->msg_type = 0x1f;
-+	msg->length = ICC_MSG_MIN_SIZE;
-+	ret = icc_query((u8 *)msg, (u8 *)msg);
-+	kfree(msg);
-+	return ret;
-+}
-+
-+/* Read converter registers without taking the sink DDC bus. */
-+static int frl_reg_read(u16 reg, u8 count, u8 *out)
-+{
-+	const u8 body[] = {
-+		0x04, 0x0c, 0x00, 0x01,
-+		0x01, 0x08, 0x01, 0x01, count, reg >> 8, reg & 0xff, 0x00,
-+	};
-+	u8 reply[8 + 32];
-+	int ret;
-+
-+	if (!count || count > 32)
-+		return -EINVAL;
-+	ret = frl_query(body, sizeof(body), reply, 8 + count);
-+	if (!ret)
-+		memcpy(out, reply + 8, count);
-+	return ret;
-+}
-+
-+static int frl_read_tmds_config(u8 *value)
-+{
-+	return frl_reg_read(0x7c00, 1, value);
-+}
-+
-+/* Write SCDC while the converter output is stopped. */
-+static int frl_scdc_write_stopped(u8 offset, u8 value)
-+{
-+	const u8 body[] = {
-+		0x04, 0x53, 0x00, 0x08,
-+		0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x19, 0x05, 0x01, 0x74, 0x0a, 0xff,
-+		0x03, 0x08, 0x03, 0x01, 0x00, 0x74, 0x0a, 0xff,
-+		0x02, 0x0c, 0x02, 0x02, 0x01, 0x74, 0x04, 0x00, 0x01, 0x7a, 0x88, 0xff,
-+		0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
-+		0x02, 0x08, 0x02, 0x01, 0x01, 0x7a, 0x8b, 0x05,
-+		0x03, 0x08, 0x01, 0x01, 0x00, 0x14, 0x00, 0x00,
-+		0x02, 0x0f, 0x02, 0x02, 0x01, 0x7c, 0x00, value,
-+		0x04, 0x7a, 0x80, 0xa8, offset, 0x00, 0x80,
-+		0x03, 0x08, 0x03, 0x01, 0x00, 0x7a, 0x84, 0x01,
-+	};
-+
-+	BUILD_BUG_ON(sizeof(body) != 0x53);
-+	return frl_query(body, sizeof(body), NULL, 0);
-+}
-+
-+/* 5/1 controls HDCP: bit 0 HDCP off, bit 1 HDCP 2.2. */
-+static int frl_send_hdcp_mode(u8 value)
-+{
-+	u8 body[sizeof(msg_hdcp_mode)];
-+
-+	memcpy(body, msg_hdcp_mode, sizeof(body));
-+	/* msg_hdcp_mode is the 5/1 command with its value at byte 8. */
-+	if (memcmp(body + 4, (u8[]){0x05, 0x05, 0x01, 0x01}, 4))
-+		return -EINVAL;
-+	body[8] = value;
-+	return frl_query(body, sizeof(body), NULL, 0);
-+}
-+
-+/* 5/3 = 02 lets the IC pick the FRL rate; a nonzero high nibble selects a rate. */
-+static int frl_send_start(u8 value)
-+{
-+	u8 body[sizeof(msg_frl_start)];
-+	size_t n = sizeof(body);
-+
-+	memcpy(body, msg_frl_start, n);
-+	/* msg_frl_start ends with the 5/3 command. */
-+	if (memcmp(body + n - 5, (u8[]){0x05, 0x05, 0x03, 0x01}, 4))
-+		return -EINVAL;
-+	body[n - 1] = value;
-+	return frl_query(body, n, NULL, 0);
-+}
-+
-+/*
-+ * 0x7019 bit 6 shows the requested FRL state, not training success.
-+ * Returns the ms waited, or -ETIMEDOUT.
-+ */
-+static int frl_wait_link(unsigned int timeout_ms, u8 *value)
-+{
-+	unsigned int waited = 0;
-+	int ret;
-+
-+	for (;;) {
-+		ret = frl_reg_read(0x7019, 1, value);
-+		if (ret)
-+			return ret;
-+		if (*value & 0x40)
-+			return waited;
-+		if (waited >= timeout_ms)
-+			return -ETIMEDOUT;
-+		msleep(100);
-+		waited += 100;
-+	}
-+}
-+
-+/* Stop and mute the output and clear the sink's FRL_Rate. */
-+static int frl_cleanup(void)
-+{
-+	int ret, first;
-+
-+	allm_reset();
-+	first = frl_stop_hdcp();
-+	ret = FRL_SEND(disable_encode);
-+	if (!first)
-+		first = ret;
-+	if (!ret && READ_ONCE(frl_output_active)) {
-+		ret = frl_scdc_write_stopped(0x31, 0);
-+		if (!ret)
-+			WRITE_ONCE(frl_output_active, false);
-+		if (!first)
-+			first = ret;
-+	}
-+	WRITE_ONCE(hdcp_abort_until, jiffies);
-+	mutex_lock(&frl_state_lock);
-+	frl_cleanup_failed = first != 0;
-+	frl_drop.last_valid = false;
-+	mutex_unlock(&frl_state_lock);
-+	return first;
-+}
-+
-+/* Passive IC status reads after startup. */
-+static int frl_verify_output(const struct ps5_hdmi_plan *plan)
-+{
-+	unsigned int i, good = 0, bad = 0;
-+	u8 link, mute;
-+	int ret;
-+
-+	if (!frl_reported_rate_valid(READ_ONCE(frl_trained_rate), plan->rate_mask))
-+		return -EIO;
-+	for (i = 0; i < 5; i++) {
-+		if (plan->generation != frl_get_sink_generation())
-+			return -ENODEV;
-+		ret = frl_reg_read(0x7019, 1, &link);
-+		if (ret)
-+			return ret;
-+		ret = frl_reg_read(0x705f, 1, &mute);
-+		if (ret)
-+			return ret;
-+		if (plan->generation != frl_get_sink_generation())
-+			return -ENODEV;
-+		if (link & 0x40 && !(mute & 0x80)) {
-+			bad = 0;
-+			if (++good == 2)
-+				return 0;
-+		} else {
-+			good = 0;
-+			if (++bad == 2)
-+				return -EIO;
-+		}
-+		msleep(100);
-+	}
-+	return -ETIMEDOUT;
-+}
-+
-+/* Register the video-latch sequence that firmware runs after FRL training. */
-+static int frl_set_video_sequence(const struct ps5_hdmi_frl_config *config, bool bt2020,
-+				  bool allm)
-+{
-+	u8 seq[128];
-+	size_t len;
-+
-+	i2c_init(0);
-+	i2c_write(0x7011, 0x07);
-+	i2c_waitclear(0x7011, 0xff);
-+	/* With ALLM, latch and resend the HF-VSIF after training. */
-+	i2c_begin_block();
-+	i2c_write(0x7204, allm ? 0xe0 : 0x60);
-+	i2c_write(0x7011, allm ? 0x0f : 0x07);
-+	i2c_end_block();
-+	i2c_waitclear(0x7011, 0xff);
-+	i2c_begin_block();
-+	i2c_write(0x7204, allm ? 0xe0 : 0x60);
-+	i2c_write_data(0x7231, (u8[]){0, 0}, 2);
-+	i2c_write(0x7227, config->vic);
-+	i2c_end_block();
-+	i2c_mask(0x7226, 0x00, 0x80);
-+	i2c_mask(0x7228, 0x00, 0x30);
-+	i2c_mask(0x7225, bt2020 ? 0xc0 : config->format == PS5_HDMI_RGB ? 0x00 : 0x80,
-+		 0xc0);
-+	i2c_mask(0x7226, bt2020 ? 0x60 : 0x00, 0x70);
-+	if (config->format == PS5_HDMI_RGB) {
-+		i2c_mask(0x7226, config->limited ? 0x04 : 0x08, 0x0c);
-+		i2c_mask(0x7228, config->limited ? 0x00 : 0x40, 0xc0);
-+	}
-+	i2c_write(0x7204, allm ? 0xc1 : 0x41);
-+	i2c_waitclear(0x7204, 0x41);
-+	len = i2c_ctx.msg_cur - i2c_ctx.msg_buf;
-+	if (len > sizeof(seq)) {
-+		mutex_unlock(&i2c_lock);
-+		return -E2BIG;
-+	}
-+	/* A registered sequence has an 8-bit length and its own header layout. */
-+	seq[0] = 0x30;
-+	seq[1] = len;
-+	seq[2] = i2c_ctx.msg_hdr->count;
-+	seq[3] = 0;
-+	memcpy(seq + 4, i2c_ctx.msg_buf + 4, len - 4);
-+	i2c_ctx.msg_cur = i2c_ctx.msg_buf + sizeof(*i2c_ctx.msg_hdr);
-+	i2c_ctx.msg_hdr->count = 0;
-+	i2c_cmd_4_16(seq, len);
-+	return i2c_exec();
-+}
-+
-+static int frl_upload_hdr(u8 data[], size_t len, unsigned int generation)
-+{
-+	i2c_init(1);
-+	i2c_write_data(0x7e40, data, len);
-+	if (generation != frl_get_sink_generation()) {
-+		mutex_unlock(&i2c_lock);
-+		return -ENODEV;
-+	}
-+	return i2c_exec();
-+}
-+
-+int ps5_hdmi_apply_plan_result(const struct ps5_hdmi_plan *plan, bool source_vrr,
-+			       struct ps5_hdmi_setup_result *result)
-+{
-+	struct ps5_hdmi_setup_result unused;
-+	const struct drm_display_mode *mode = &plan->mode;
-+	struct ps5_hdmi_frl_config config = plan->config;
-+	const struct hdmi_drm_infoframe *frame = plan->hdr ? &plan->metadata : NULL;
-+	bool bt2020 = plan->bt2020;
-+	u8 tmds_config, link = 0, hdcp, start;
-+	u8 hdr_data[HDMI_INFOFRAME_SIZE(DRM)];
-+	struct hdmi_drm_infoframe sdr;
-+	unsigned int verify_ms = plan->verify_ms, generation = plan->generation;
-+	bool allm;
-+	unsigned long started;
-+	u32 start_count;
-+	int ret, cleanup;
-+
-+	if (!result)
-+		result = &unused;
-+	*result = (struct ps5_hdmi_setup_result) { 0 };
-+	if (!plan->frl || !frl_plan_valid(plan) ||
-+	    plan->rate_mask != BIT(4) || plan->hdcp < 1 || plan->hdcp > 3 ||
-+	    (plan->start != 0x02 && plan->start != 0x42) || plan->verify_ms > 10000)
-+		return -EINVAL;
-+	if (hdmi_ic_type == HDMI_IC_TYPE_VERDE)
-+		return verde_apply_plan(plan, source_vrr, result);
-+	mutex_lock(&frl_setup_lock);
-+	WRITE_ONCE(vrr_setup_pending, ps5_hdmi_vrr_enabled() &&
-+		   (source_vrr || ps5_hdmi_vrr_allowed(mode)));
-+	if (!frl_output_safe()) {
-+		mutex_unlock(&frl_setup_lock);
-+		return -EIO;
-+	}
-+	if (generation != frl_get_sink_generation()) {
-+		mutex_unlock(&frl_setup_lock);
-+		return -ENODEV;
-+	}
-+	/* A hotplug recommit must not retrain a sink that already failed. */
-+	if (frl_sink_failed()) {
-+		pr_info("native FRL: not started, training failed earlier for this sink\n");
-+		mutex_unlock(&frl_setup_lock);
-+		return -EIO;
-+	}
-+	allm = allm_wanted();
-+	/* The basic setup rewrites 7203, which stops any ALLM packet. */
-+	allm_reset();
-+	hdcp = plan->hdcp;
-+	start = plan->start;
-+	pr_debug("native FRL: 5/1=%02x 5/3=%02x\n", hdcp, start);
-+	FRL_STEP(FRL_SEND(audio_mute));
-+	FRL_STEP(frl_send_hdcp_mode(hdcp));
-+	FRL_STEP(frl_stop_hdcp());
-+	FRL_STEP(FRL_SEND(disable_encode));
-+	/* Share the initialization that applies the firmware's lane configuration. */
-+	FRL_STEP(initIsrForFlava3());
-+	FRL_STEP(initDpForFlava3(10));
-+	FRL_STEP(FRL_SEND(vsync));
-+	FRL_STEP(FRL_SEND(audio_mute));
-+	FRL_STEP(FRL_SEND(scdc_read_prep));
-+	FRL_STEP(frl_read_tmds_config(&tmds_config));
-+	if (tmds_config)
-+		FRL_STEP(frl_scdc_write_stopped(0x20, 0x00));
-+	FRL_STEP(FRL_SEND(pre));
-+	FRL_STEP(FRL_SEND(link_training));
-+	FRL_STEP(setHdmiBasicVideoConfigFlava3(mode, config.bpc, config.format == PS5_HDMI_422, &config, bt2020));
-+	FRL_STEP(FRL_SEND(phy_1st));
-+	FRL_STEP(FRL_SEND(phy_2nd));
-+	/* Upload metadata before startup; latch waits require live output. */
-+	if (!frame) {
-+		hdmi_drm_infoframe_init(&sdr);
-+		ret = hdmi_drm_infoframe_pack_only(&sdr, hdr_data, sizeof(hdr_data));
-+	} else {
-+		ret = hdmi_drm_infoframe_pack_only(frame, hdr_data, sizeof(hdr_data));
-+	}
-+	if (ret != (int)sizeof(hdr_data)) {
-+		ret = -EINVAL;
-+		goto fail;
-+	}
-+	FRL_STEP(frl_upload_hdr(hdr_data, sizeof(hdr_data), generation));
-+	FRL_STEP(FRL_SEND(spd));
-+	FRL_STEP(frl_set_video_sequence(&config, bt2020, allm));
-+	FRL_STEP(allm ? setAllmFlava3(true) : FRL_SEND(mask_7203));
-+	/* Keep cleanup armed even if start partially succeeds. */
-+	WRITE_ONCE(frl_output_active, true);
-+	FRL_STEP(frl_send_start(start));
-+	started = jiffies;
-+	mutex_lock(&frl_state_lock);
-+	start_count = frl_drop_note_start(plan, frl_edid_crc, generation, started);
-+	mutex_unlock(&frl_state_lock);
-+	WRITE_ONCE(hdcp_abort_until, jiffies + msecs_to_jiffies(HDCP_ABORT_MS));
-+	FRL_STEP(FRL_SEND(spd));
-+	msleep(1000);
-+	if (verify_ms) {
-+		ret = frl_wait_link(verify_ms, &link);
-+		if (ret == -ETIMEDOUT) {
-+			pr_warn("native FRL: no FRL link, 7019 = %02x %u ms after the start; withholding FRL for this sink\n",
-+				link, 1000 + verify_ms);
-+			/* amdgpu then falls back to a mode that is still offered. */
-+			ret = -EIO;
-+			goto fail;
-+		}
-+		if (ret < 0)
-+			goto fail;
-+		pr_debug("native FRL: link up, 7019 = %02x %d ms after the start\n", link, 1000 + ret);
-+	}
-+	if (generation != frl_get_sink_generation()) {
-+		ret = -ENODEV;
-+		goto fail;
-+	}
-+	/* Set up VRR follow while still muted. */
-+	FRL_STEP(vrr_output_started(mode, source_vrr, generation, result));
-+	/* An unmute error must take the same recovery path as training errors. */
-+	FRL_STEP(sceHdmiDeviceSetVideoMute(0));
-+	if (READ_ONCE(frl_recovery))
-+		FRL_STEP(frl_verify_output(plan));
-+	if (generation != frl_get_sink_generation()) {
-+		ret = -ENODEV;
-+		goto fail;
-+	}
-+	hdr_enabled = frame != NULL;
-+	bt2020_enabled = bt2020;
-+	if (!allm_record(generation, allm, true)) {
-+		ret = -ENODEV;
-+		goto fail;
-+	}
-+	if (allm)
-+		pr_debug("native FRL: ALLM on\n");
-+	pr_info("native FRL: VIC %u, format %u, %u-bit, DP %u kbps, minimum FRL rate %u\n",
-+		config.vic, config.format, config.bpc, config.dp_kbps, config.min_rate);
-+	mutex_lock(&frl_state_lock);
-+	if (frl_edid_valid && generation == frl_sink_generation) {
-+		frl_drop.last = *plan;
-+		frl_drop.started = started;
-+		frl_drop.crc = frl_edid_crc;
-+		frl_drop.generation = generation;
-+		frl_drop.last_count = start_count;
-+		frl_drop.last_valid = true;
-+	}
-+	mutex_unlock(&frl_state_lock);
-+	mutex_unlock(&frl_setup_lock);
-+	return 0;
-+
-+fail:
-+	pr_err("native FRL setup failed: %d; leaving video muted\n", ret);
-+	/* Always stop the encoder; a failed stop must not permit another FRL start. */
-+	cleanup = frl_cleanup();
-+	frl_finish_failure(plan, result, cleanup);
-+	mutex_unlock(&frl_setup_lock);
-+	return ret;
-+}
-+EXPORT_SYMBOL(ps5_hdmi_apply_plan_result);
-+
-+int ps5_hdmi_apply_plan(const struct ps5_hdmi_plan *plan)
-+{
-+	return ps5_hdmi_apply_plan_result(plan, false, NULL);
-+}
-+EXPORT_SYMBOL(ps5_hdmi_apply_plan);
-+
-+#undef FRL_STEP
-+#undef FRL_SEND
-diff --git a/drivers/ps5/frl-verde.inc b/drivers/ps5/frl-verde.inc
-new file mode 100644
-index 000000000000..ae27ed77da64
---- /dev/null
-+++ b/drivers/ps5/frl-verde.inc
-@@ -0,0 +1,207 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/* FRL setup for VERDE, in the order the PS5 OS uses. */
-+
-+/* Turn the commands queued since i2c_init() into registered sequence @id. */
-+static int verde_register_sequence(u8 id)
-+{
-+	u8 seq[255];
-+	size_t len = i2c_ctx.msg_cur - i2c_ctx.msg_buf;
-+
-+	if (len > sizeof(seq)) {
-+		mutex_unlock(&i2c_lock);
-+		return -E2BIG;
-+	}
-+	seq[0] = id;
-+	seq[1] = len;
-+	seq[2] = i2c_ctx.msg_hdr->count;
-+	seq[3] = 0;
-+	memcpy(seq + 4, i2c_ctx.msg_buf + 4, len - 4);
-+	i2c_ctx.msg_cur = i2c_ctx.msg_buf + sizeof(*i2c_ctx.msg_hdr);
-+	i2c_ctx.msg_hdr->count = 0;
-+	i2c_cmd_4_16(seq, len);
-+	return i2c_exec();
-+}
-+
-+/* Sequence 0x84: the HDMI side, run by the firmware after training. */
-+static int verde_frl_output_sequence(bool vrr)
-+{
-+	i2c_init(0);
-+	i2c_waitset(0x102, 0x01);
-+	i2c_cmd_2_1(0x13, 0x10);
-+	queueVerdeAudio();
-+	i2c_cmd_2_1(0x9200, vrr);
-+	i2c_cmd_2_1(0x109, 0x04);
-+	i2c_waitclear(0x108, 0x10);
-+	i2c_mask(0x108, 0x11, 0x17);
-+	i2c_waitset(0x13, 0x40);
-+	i2c_cmd_2_1(0x13, 0x40);
-+	i2c_cmd_3_5(0x4001, 0x03);
-+	i2c_cmd_2_1(0x11, 0x01);
-+	return verde_register_sequence(0x84);
-+}
-+
-+/* Sequence 0x8a: InfoFrames and packet enables, then unmute. */
-+static int verde_frl_packet_sequence(const struct ps5_hdmi_plan *plan, bool vrr, bool allm)
-+{
-+	const struct ps5_hdmi_frl_config *config = &plan->config;
-+	u8 avi[18], packets[10], depth[9], drm[HDMI_INFOFRAME_SIZE(DRM)];
-+	bool rgb = config->format == PS5_HDMI_RGB;
-+
-+	if (plan->hdr && hdmi_drm_infoframe_pack_only(&plan->metadata, drm, sizeof(drm)) !=
-+	    sizeof(drm))
-+		return -EINVAL;
-+	verde_avi(avi, config->vic, config->format, plan->bt2020, config->limited);
-+	verde_packets(packets, allm, plan->hdr, rgb && config->bpc > 8);
-+	verde_depth(depth, config->bpc, config->format, true);
-+
-+	i2c_init(0);
-+	i2c_begin_block();
-+	i2c_write_data(0x3058, avi, sizeof(avi));
-+	i2c_write_data(0x31d0, (u8 *)verde_spd, sizeof(verde_spd));
-+	if (plan->hdr)
-+		i2c_write_data(0x3102, drm + 1, sizeof(drm) - 1);
-+	i2c_end_block();
-+	i2c_begin_block();
-+	if (allm)
-+		i2c_write_data(0x30e0, (u8 *)verde_hf_vsif, sizeof(verde_hf_vsif));
-+	i2c_write_data(0x3033, depth, sizeof(depth));
-+	i2c_write_data(0x307a, (u8[]){0x01, 0x0a, 0x70, 0x01, 0x00, 0x00, 0x00, 0x00}, 8);
-+	if (vrr)
-+		queueVerdeVrr(0, true);
-+	i2c_write_data(0x3000, packets, sizeof(packets));
-+	i2c_end_block();
-+	i2c_cmd_2_1(0x300a, 0x01);
-+	i2c_waitset(0x13, 0x80);
-+	i2c_cmd_2_1(0x13, 0x80);
-+	if (vrr) {
-+		i2c_cmd_2_1(0x3261, 0x01);
-+		i2c_cmd_2_1(0x3262, 0x02);
-+		i2c_cmd_2_1(0x300a, 0x01);
-+		i2c_waitset(0x13, 0x80);
-+		i2c_cmd_2_1(0x13, 0x80);
-+	}
-+	i2c_mask(0x105, 0x01, 0x03);
-+	return verde_register_sequence(0x8a);
-+}
-+
-+/*
-+ * Event 3 carries the sink's BKSV, so it may not come with HDCP off. A
-+ * timeout is a failure only after verde_hdcp turned HDCP on.
-+ */
-+static int verde_wait_link(const struct ps5_hdmi_plan *plan)
-+{
-+	unsigned long start = jiffies;
-+	int mode = READ_ONCE(verde_hdcp_sent);
-+	bool up;
-+
-+	up = wait_for_completion_timeout(&verde_link_up,
-+					 msecs_to_jiffies(plan->verify_ms + 1500));
-+	if (plan->generation != frl_get_sink_generation())
-+		return -ENODEV;
-+	if (up) {
-+		pr_info("verde FRL: link up (event 3) after %u ms\n",
-+			jiffies_to_msecs(jiffies - start));
-+		return 0;
-+	}
-+	if (mode == 0 || mode == 2) {
-+		pr_warn("verde FRL: no event 3 %u ms after the start\n", plan->verify_ms + 1500);
-+		return -EIO;
-+	}
-+	pr_info("verde FRL: no event 3 %u ms after the start; HDCP may be off\n",
-+		plan->verify_ms + 1500);
-+	return 0;
-+}
-+
-+static int verde_apply_plan(const struct ps5_hdmi_plan *plan, bool source_vrr,
-+			    struct ps5_hdmi_setup_result *result)
-+{
-+	const struct drm_display_mode *mode = &plan->mode;
-+	const struct ps5_hdmi_frl_config *config = &plan->config;
-+	unsigned int generation = plan->generation;
-+	u8 status = 0;
-+	bool vrr, allm;
-+	int ret;
-+
-+	mutex_lock(&frl_setup_lock);
-+	if (generation != frl_get_sink_generation()) {
-+		ret = -ENODEV;
-+		goto out;
-+	}
-+	if (frl_sink_failed()) {
-+		pr_info("verde FRL: not started, it failed earlier for this sink\n");
-+		ret = -EIO;
-+		goto out;
-+	}
-+	vrr = ps5_hdmi_vrr_allowed(mode);
-+	if (source_vrr && !vrr) {
-+		ret = -ENODEV;
-+		if (vrr_fail_generation(generation)) {
-+			result->generation = generation;
-+			result->retry_fixed = true;
-+			ret = -EAGAIN;
-+		}
-+		goto out;
-+	}
-+	allm = allm_wanted();
-+	ret = frl_reg_read(0xf3, 1, &status);
-+	if (ret)
-+		goto fail;
-+	initVerdeStatus(status);
-+	sceHdmiSetAudioMute(1);
-+	linkConfigVerde(mode);
-+	ret = verde_frl_output_sequence(vrr);
-+	if (ret)
-+		goto fail;
-+	ret = verde_frl_packet_sequence(plan, vrr, allm);
-+	if (ret)
-+		goto fail;
-+	ret = configDpLinkTrainingVerde(vrr);
-+	if (ret)
-+		goto fail;
-+	if (generation != frl_get_sink_generation()) {
-+		ret = -ENODEV;
-+		goto out;
-+	}
-+	reinit_completion(&verde_link_up);
-+	i2c_init(0);
-+	i2c_mask(0x104, 0x02, 0x02);
-+	i2c_cmd_5_3(0x02);
-+	ret = i2c_exec();
-+	if (ret)
-+		goto fail;
-+	verde_arm_hotplug_guard();
-+	ret = verde_wait_link(plan);
-+	if (ret == -ENODEV)
-+		goto out;
-+	if (ret)
-+		goto fail;
-+
-+	mutex_lock(&verde_if_lock);
-+	verde_if.valid = READ_ONCE(verde_infoframes);
-+	verde_if.vic = config->vic;
-+	verde_if.format = config->format;
-+	verde_if.limited = config->limited;
-+	verde_if.bt2020 = plan->bt2020;
-+	verde_if.hdr = plan->hdr;
-+	if (plan->hdr)
-+		verde_if.frame = plan->metadata;
-+	verde_avi(verde_if.avi, verde_if.vic, verde_if.format, verde_if.bt2020, verde_if.limited);
-+	verde_if.drm_sent = plan->hdr &&
-+		hdmi_drm_infoframe_pack_only(&plan->metadata, verde_if.drm,
-+					     sizeof(verde_if.drm)) == sizeof(verde_if.drm);
-+	mutex_unlock(&verde_if_lock);
-+	allm_record(generation, allm, true);
-+	WRITE_ONCE(vrr_setup_pending, false);
-+	pr_info("verde FRL: VIC %u, format %u, %u-bit%s%s%s\n", config->vic, config->format,
-+		config->bpc, plan->hdr ? ", HDR" : "", vrr ? ", VRR" : "", allm ? ", ALLM" : "");
-+	mutex_unlock(&frl_setup_lock);
-+	return 0;
-+
-+fail:
-+	pr_err("verde FRL setup failed: %d\n", ret);
-+	initVerde();
-+	frl_finish_failure(plan, result, 0);
-+out:
-+	mutex_unlock(&frl_setup_lock);
-+	return ret;
-+}
-diff --git a/drivers/ps5/frl-plan.inc b/drivers/ps5/frl-plan.inc
-new file mode 100644
-index 000000000000..060b4e15e194
---- /dev/null
-+++ b/drivers/ps5/frl-plan.inc
-@@ -0,0 +1,238 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+
-+struct frl_caps {
-+	u32 dp_kbps;
-+	u32 generation;
-+	u32 tmds_khz;
-+	u8 sink_rate;
-+	u8 converter_rate;
-+	u8 formats;
-+	u16 rgb_depths;
-+	u16 y444_depths;
-+	u16 y420_depths;
-+	u16 failed_candidates;
-+	bool prefer420;
-+	u8 preferred_format;
-+	bool limited;
-+	bool scrambling;
-+	bool enabled;
-+};
-+
-+/* Character/line accounting follows AMD's uncompressed FRL capacity model. */
-+static bool frl_capacity(const struct drm_display_mode *mode, u8 format, u8 bpc,
-+			 u8 rate, u32 *required_kbps, u32 *capacity_kbps)
-+{
-+	static const u8 lanes[] = { 0, 3, 3, 4, 4, 4, 4 };
-+	static const u8 gbps[] = { 0, 3, 6, 6, 8, 10, 12 };
-+	u64 clock, chars, available, overhead, audio, blank, active, free, savings;
-+	u64 capacity, active_ps, blank_ps, reference_ps, borrowed, average;
-+	u32 numerator, denominator;
-+
-+	if (!rate || rate > 6 || mode->clock <= 0 || mode->clock > 2000000 ||
-+	    mode->hdisplay <= 0 || mode->htotal <= mode->hdisplay ||
-+	    mode->htotal > 65535 || (bpc != 8 && bpc != 10 && bpc != 12))
-+		return false;
-+	switch (format) {
-+	case PS5_HDMI_RGB:
-+	case PS5_HDMI_444:
-+		numerator = bpc;
-+		denominator = 8;
-+		break;
-+	case PS5_HDMI_422:
-+		/* HDMI packs 4:2:2 in 12-bit containers even at 8/10 bpc. */
-+		numerator = denominator = 1;
-+		break;
-+	case PS5_HDMI_420:
-+		numerator = bpc;
-+		denominator = 16;
-+		break;
-+	default:
-+		return false;
-+	}
-+	/* Pixel +0.5%, link -300 ppm, superblock/FEC/map overhead +0.3%. */
-+	clock = DIV_ROUND_UP_ULL((u64)mode->clock * 1005, 1000);
-+	overhead = DIV_ROUND_UP_ULL((u64)(lanes[rate] * 10 + 345) * 1000000,
-+				   10 * (2040 + lanes[rate])) + 3000;
-+	chars = (u64)gbps[rate] * 1000000 * lanes[rate] * 9997;
-+	capacity = div64_u64(chars * (1000000 - overhead), 180000000000ULL);
-+	chars = div64_u64(chars * mode->htotal, clock * 180000);
-+	available = div64_u64(chars * (1000000 - overhead), 1000000);
-+	/* Reserve eight-channel 192 kHz LPCM plus ACR and audio tolerance. */
-+	audio = DIV_ROUND_UP_ULL(195195ULL * mode->htotal, clock * 1000);
-+	blank = DIV_ROUND_UP_ULL((u64)(mode->htotal - mode->hdisplay) * numerator,
-+				 denominator);
-+	active = DIV_ROUND_UP_ULL((u64)mode->hdisplay * numerator, denominator);
-+	if (blank < 32 * (1 + audio))
-+		return false;
-+	free = blank > 32 * (1 + audio) + 7 ? blank - 32 * (1 + audio) - 7 : 0;
-+	savings = free * 7 / 8;
-+	savings = savings > 4 ? savings - 4 : 0;
-+	chars = DIV_ROUND_UP_ULL(active * 3, 2) + blank - savings;
-+	if (!capacity || chars > available)
-+		return false;
-+	/* Check scheduling against the 400-tribyte borrowing limit. */
-+	active_ps = DIV_ROUND_UP_ULL(DIV_ROUND_UP_ULL(active * 3, 2) * 1000000000,
-+				    capacity);
-+	blank_ps = DIV_ROUND_UP_ULL(blank * 1000000000, capacity);
-+	reference_ps = div64_u64((u64)(mode->htotal - mode->hdisplay) * 1000000000, clock);
-+	if (blank_ps > reference_ps)
-+		return false;
-+	reference_ps = div64_u64((u64)mode->hdisplay * 1000000000, clock);
-+	average = DIV_ROUND_UP_ULL(clock * (active + blank), mode->htotal);
-+	borrowed = active_ps > reference_ps ? active_ps - reference_ps : 0;
-+	if (DIV_ROUND_UP_ULL(borrowed * average, 1000000000) > 400)
-+		return false;
-+	*required_kbps = DIV_ROUND_UP_ULL(chars * 16 * clock, mode->htotal);
-+	*capacity_kbps = capacity * 16;
-+	return true;
-+}
-+
-+static bool frl_profile_config(const struct drm_display_mode *mode,
-+			       struct ps5_hdmi_frl_config *config)
-+{
-+	if (drm_match_cea_mode(mode) == 97) {
-+		*config = (struct ps5_hdmi_frl_config) {
-+			.vic = 97, .selector = 6, .min_rate = 4,
-+		};
-+		return true;
-+	}
-+	return frl_mode_config(mode, 10, config);
-+}
-+
-+/* 4:2:0 carries one chroma pair for each 2x2 pixel block. */
-+static bool frl_420_aligned(const struct drm_display_mode *mode)
-+{
-+	return !(mode->hdisplay & 1) && !(mode->hsync_start & 1) &&
-+	       !(mode->hsync_end & 1) && !(mode->htotal & 1) &&
-+	       !(mode->vdisplay & 1);
-+}
-+
-+static u64 frl_dp_kbps(const struct drm_display_mode *mode, u8 format, u8 bpc)
-+{
-+	u64 bits = (u64)mode->clock * bpc;
-+
-+	if (format == PS5_HDMI_420)
-+		return DIV_ROUND_UP_ULL(bits * 3, 2);
-+	return bits * (format == PS5_HDMI_422 ? 2 : 3);
-+}
-+
-+static bool frl_plan_valid(const struct ps5_hdmi_plan *plan)
-+{
-+	struct ps5_hdmi_frl_config profile;
-+	const struct ps5_hdmi_frl_config *config = &plan->config;
-+	u64 dp;
-+
-+	if (plan->mode.clock <= 0 || !frl_profile_config(&plan->mode, &profile) ||
-+	    config->vic != profile.vic || config->selector != profile.selector ||
-+	    config->min_rate != profile.min_rate || config->format > PS5_HDMI_420 ||
-+	    plan->input_format != config->format || plan->output_format != config->format ||
-+	    (config->bpc != 8 && config->bpc != 10 && config->bpc != 12) ||
-+	    (plan->hdr && (config->bpc < 10 ||
-+			   plan->metadata.eotf != HDMI_EOTF_SMPTE_ST2084)) ||
-+	    (config->format != PS5_HDMI_RGB && !config->limited))
-+		return false;
-+	if (config->format == PS5_HDMI_420 && !frl_420_aligned(&plan->mode))
-+		return false;
-+	if (config->vic != 97 && config->format != PS5_HDMI_420 &&
-+	    (config->format != PS5_HDMI_422 || config->bpc > 10))
-+		return false;
-+	dp = frl_dp_kbps(&plan->mode, config->format, config->bpc);
-+	return dp <= 25920000 && dp == config->dp_kbps;
-+}
-+
-+/* Prefer full chroma and depth, retaining the existing legal TMDS paths. */
-+static enum ps5_hdmi_plan_status
-+frl_select_plan(const struct drm_display_mode *mode, const struct frl_caps *caps,
-+		unsigned int max_bpc, const struct hdmi_drm_infoframe *metadata,
-+		bool bt2020, struct ps5_hdmi_plan *plan)
-+{
-+	struct ps5_hdmi_plan candidate = { .mode = *mode };
-+	enum ps5_hdmi_plan_status reason = PS5_HDMI_PLAN_FORMAT;
-+	u64 dp;
-+	u8 rate, bpc, format, index, minimum = metadata ? 10 : 8;
-+	u8 order[4] = { PS5_HDMI_RGB, PS5_HDMI_444, PS5_HDMI_422, PS5_HDMI_420 };
-+
-+	if (!caps->enabled)
-+		return PS5_HDMI_PLAN_BACKEND;
-+	if (caps->sink_rate > 6 || caps->converter_rate > 4)
-+		return PS5_HDMI_PLAN_HDMI;
-+	if (mode->clock <= 0 || !frl_profile_config(mode, &candidate.config))
-+		return PS5_HDMI_PLAN_TIMING;
-+	if (max_bpc < minimum || (metadata && metadata->eotf != HDMI_EOTF_SMPTE_ST2084))
-+		return PS5_HDMI_PLAN_DEPTH;
-+	if (caps->preferred_format == PS5_HDMI_444) {
-+		order[0] = PS5_HDMI_444;
-+		order[1] = PS5_HDMI_422;
-+		order[2] = PS5_HDMI_RGB;
-+	}
-+	if (caps->prefer420) {
-+		memmove(order + 1, order, 3);
-+		order[0] = PS5_HDMI_420;
-+	}
-+	for (index = 0; index < ARRAY_SIZE(order); index++) {
-+		format = order[index];
-+		if (candidate.config.vic != 97 && format != PS5_HDMI_422 && format != PS5_HDMI_420)
-+			continue;
-+		if (format == PS5_HDMI_420 && !frl_420_aligned(mode))
-+			continue;
-+		if (!(caps->formats & BIT(format)))
-+			continue;
-+		reason = PS5_HDMI_PLAN_DEPTH;
-+		for (bpc = max_bpc >= 12 ? 12 : max_bpc >= 10 ? 10 : 8;
-+		     bpc >= minimum; bpc -= 2) {
-+			if (caps->failed_candidates & frl_failure_bit(format, bpc))
-+				continue;
-+			if (candidate.config.vic != 97 && format != PS5_HDMI_420 && bpc > 10)
-+				continue;
-+			if (format == PS5_HDMI_RGB && !(caps->rgb_depths & BIT(bpc)))
-+				continue;
-+			if (format == PS5_HDMI_444 && !(caps->y444_depths & BIT(bpc)))
-+				continue;
-+			if (format == PS5_HDMI_420 && !(caps->y420_depths & BIT(bpc)))
-+				continue;
-+			dp = frl_dp_kbps(mode, format, bpc);
-+			if (dp > caps->dp_kbps) {
-+				reason = PS5_HDMI_PLAN_DP;
-+				continue;
-+			}
-+			candidate.rate_mask = 0;
-+			candidate.frl = format == PS5_HDMI_420 || candidate.config.vic != 97 ||
-+					(format != PS5_HDMI_422 && (format != PS5_HDMI_RGB || bpc > 8));
-+			if ((u32)mode->clock > caps->tmds_khz || (mode->clock > 340000 && !caps->scrambling))
-+				candidate.frl = true;
-+			if (!candidate.frl)
-+				goto selected;
-+			for (rate = candidate.config.min_rate;
-+			     rate <= min(caps->sink_rate, caps->converter_rate); rate++) {
-+				u32 required, capacity;
-+
-+				if (!frl_capacity(mode, format, bpc, rate, &required, &capacity))
-+					continue;
-+				if (!candidate.rate_mask) {
-+					candidate.hdmi_kbps = required;
-+					candidate.hdmi_capacity_kbps = capacity;
-+				}
-+				candidate.rate_mask |= BIT(rate);
-+			}
-+			if (!candidate.rate_mask) {
-+				reason = PS5_HDMI_PLAN_HDMI;
-+				continue;
-+			}
-+selected:
-+			candidate.config.bpc = bpc;
-+			candidate.config.format = format;
-+			candidate.config.limited = format == PS5_HDMI_RGB ? caps->limited : true;
-+			candidate.config.dp_kbps = dp;
-+			candidate.input_format = format;
-+			candidate.output_format = format;
-+			candidate.generation = caps->generation;
-+			candidate.hdr = metadata != NULL;
-+			candidate.bt2020 = bt2020;
-+			if (metadata)
-+				candidate.metadata = *metadata;
-+			*plan = candidate;
-+			return PS5_HDMI_PLAN_OK;
-+		}
-+	}
-+	return reason;
-+}
-diff --git a/drivers/ps5/frl-recovery.inc b/drivers/ps5/frl-recovery.inc
-new file mode 100644
-index 000000000000..a2b12d65a71f
---- /dev/null
-+++ b/drivers/ps5/frl-recovery.inc
-@@ -0,0 +1,78 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/* Pure candidate accounting; callers hold the connection-state lock. */
-+#define FRL_RECOVERY_LIMIT 16
-+
-+struct frl_failed_candidate {
-+	struct drm_display_mode mode;
-+	u8 format;
-+	u8 bpc;
-+	u8 flags;
-+};
-+
-+struct frl_failure_cache {
-+	struct frl_failed_candidate candidates[FRL_RECOVERY_LIMIT];
-+	u8 count;
-+};
-+
-+static u16 frl_failure_bit(u8 format, u8 bpc)
-+{
-+	if (format > PS5_HDMI_420 || (bpc != 8 && bpc != 10 && bpc != 12))
-+		return 0;
-+	return BIT(format * 3 + (bpc - 8) / 2);
-+}
-+
-+static bool frl_recovery_same_mode(const struct drm_display_mode *a,
-+				  const struct drm_display_mode *b)
-+{
-+	return a->clock == b->clock && a->hdisplay == b->hdisplay &&
-+	       a->hsync_start == b->hsync_start && a->hsync_end == b->hsync_end &&
-+	       a->htotal == b->htotal && a->vdisplay == b->vdisplay &&
-+	       a->vsync_start == b->vsync_start && a->vsync_end == b->vsync_end &&
-+	       a->vtotal == b->vtotal && a->flags == b->flags &&
-+	       a->picture_aspect_ratio == b->picture_aspect_ratio;
-+}
-+
-+static u16 frl_failure_mask(const struct frl_failure_cache *cache,
-+			    const struct drm_display_mode *mode, bool hdr,
-+			    bool bt2020, bool rgb_limited)
-+{
-+	u16 mask = 0;
-+	unsigned int i;
-+
-+	for (i = 0; i < cache->count; i++) {
-+		const struct frl_failed_candidate *failed = &cache->candidates[i];
-+		u8 flags = hdr | bt2020 << 1 |
-+			   (failed->format == PS5_HDMI_RGB ? rgb_limited : true) << 2;
-+
-+		if (failed->flags == flags && frl_recovery_same_mode(mode, &failed->mode))
-+			mask |= frl_failure_bit(failed->format, failed->bpc);
-+	}
-+	return mask;
-+}
-+
-+static bool frl_failure_add(struct frl_failure_cache *cache,
-+			    const struct ps5_hdmi_plan *plan)
-+{
-+	u16 bit = frl_failure_bit(plan->config.format, plan->config.bpc);
-+	struct frl_failed_candidate *failed;
-+
-+	if (!bit)
-+		return false;
-+	if (frl_failure_mask(cache, &plan->mode, plan->hdr, plan->bt2020,
-+			     plan->config.limited) & bit)
-+		return true;
-+	if (cache->count == FRL_RECOVERY_LIMIT)
-+		return false;
-+	failed = &cache->candidates[cache->count++];
-+	failed->mode = plan->mode;
-+	failed->format = plan->config.format;
-+	failed->bpc = plan->config.bpc;
-+	failed->flags = plan->hdr | plan->bt2020 << 1 | plan->config.limited << 2;
-+	return true;
-+}
-+
-+/* Zero means no current rate report; a positive report must fit the plan. */
-+static bool frl_reported_rate_valid(u8 rate, u8 permitted)
-+{
-+	return !rate || (rate <= 4 && permitted & BIT(rate));
-+}
-diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc
-new file mode 100644
-index 000000000000..595f7f7aeab2
---- /dev/null
-+++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-fallback.inc
-@@ -0,0 +1,184 @@
-+/* SPDX-License-Identifier: MIT */
-+
-+/* All modeset locks are held; the duplicate retains the request's DRM blobs. */
-+static int dm_ps5_commit_mode(struct drm_connector *connector,
-+			      const struct drm_display_mode *mode,
-+			      struct dm_ps5_recovery *recovery, bool *candidate_rejected)
-+{
-+	struct drm_device *dev = connector->dev;
-+	struct drm_crtc *crtc = connector->state->crtc;
-+	struct drm_atomic_commit *state;
-+	struct drm_connector_state *conn_state;
-+	struct dm_connector_state *conn;
-+	struct drm_crtc_state *crtc_state;
-+	struct drm_plane_state *plane_state;
-+	int ret;
-+
-+	*candidate_rejected = false;
-+	state = drm_atomic_commit_alloc(dev);
-+	if (!state)
-+		return -ENOMEM;
-+	state->acquire_ctx = dev->mode_config.acquire_ctx;
-+	conn_state = drm_atomic_get_connector_state(state, connector);
-+	ret = PTR_ERR_OR_ZERO(conn_state);
-+	if (ret)
-+		goto out;
-+	conn = to_dm_connector_state(conn_state);
-+	conn->ps5_hdmi_recovery_commit = true;
-+	conn->ps5_hdmi_attempt = dm_ps5_recovery_reserve(recovery, mode);
-+	if (!conn->ps5_hdmi_attempt) {
-+		ret = -ECANCELED;
-+		goto out;
-+	}
-+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
-+	ret = PTR_ERR_OR_ZERO(crtc_state);
-+	if (ret)
-+		goto out;
-+	ret = drm_atomic_set_mode_for_crtc(crtc_state, mode);
-+	if (ret)
-+		goto out;
-+	crtc_state->mode_changed = true;
-+	plane_state = drm_atomic_get_plane_state(state, crtc->primary);
-+	ret = PTR_ERR_OR_ZERO(plane_state);
-+	if (ret)
-+		goto out;
-+	/* DRM validates the whole request before calling the setup path. */
-+	ret = drm_atomic_commit(state);
-+	if (ret == -EINVAL || ret == -ERANGE || ret == -ENOSPC || ret == -EOPNOTSUPP) {
-+		dm_ps5_recovery_reject(recovery, mode,
-+			conn->ps5_hdmi_plan_valid &&
-+			drm_mode_equal(mode, &conn->ps5_hdmi_plan.mode) ?
-+			&conn->ps5_hdmi_plan : NULL);
-+		*candidate_rejected = true;
-+	}
-+out:
-+	drm_atomic_commit_put(state);
-+	return ret;
-+}
-+
-+void dm_ps5_frl_fallback_work_func(struct work_struct *work)
-+{
-+	struct drm_device *dev = READ_ONCE(ps5_frl_fallback_dev);
-+	struct drm_connector_list_iter iter;
-+	struct drm_connector *connector;
-+	unsigned long pending;
-+	bool changed = false, retry = false;
-+
-+	if (!dev)
-+		return;
-+	drm_modeset_lock_all(dev);
-+	pending = xchg(&ps5_frl_fallback_crtcs, 0);
-+	drm_connector_list_iter_begin(dev, &iter);
-+	drm_for_each_connector_iter(connector, &iter) {
-+		struct dm_ps5_recovery *recovery;
-+		struct dm_connector_state *conn;
-+		struct drm_crtc *crtc;
-+		struct ps5_hdmi_recovery_status status;
-+		enum dm_ps5_recovery_state result;
-+		unsigned long flags;
-+		unsigned int checked;
-+		u32 generation;
-+
-+		if (!dm_ps5_is_hdmi_connector(connector) || !connector->state ||
-+		    !connector->state->crtc)
-+			continue;
-+		crtc = connector->state->crtc;
-+		if (!(pending & BIT(drm_crtc_index(crtc))))
-+			continue;
-+		conn = to_dm_connector_state(connector->state);
-+		recovery = conn->ps5_hdmi_recovery;
-+		if (!recovery)
-+			continue;
-+		dm_ps5_recovery_get(recovery);
-+		generation = ps5_hdmi_connection_generation();
-+		spin_lock_irqsave(&recovery->lock, flags);
-+		if (connector->status != connector_status_connected || !crtc->state->active ||
-+		    recovery->status.generation != generation)
-+			recovery->state = PS5_HDMI_CANCELLED;
-+		spin_unlock_irqrestore(&recovery->lock, flags);
-+		/* Each permanent rejection advances without a delayed work round trip. */
-+		for (checked = 0; checked < PS5_HDMI_RECOVERY_ATTEMPTS; checked++) {
-+			const struct drm_display_mode *mode, *best = NULL;
-+			bool rejected;
-+			int ret;
-+
-+			spin_lock_irqsave(&recovery->lock, flags);
-+			ret = recovery->state == PS5_HDMI_FAILED;
-+			spin_unlock_irqrestore(&recovery->lock, flags);
-+			if (!ret || connector->state->crtc != crtc ||
-+			    to_dm_connector_state(connector->state)->ps5_hdmi_recovery != recovery)
-+				break;
-+			/* After a failed cleanup the plan withholds FRL, so retries use TMDS. */
-+			mode = &crtc->state->mode;
-+			if (dm_ps5_recovery_keep_mode(recovery, mode))
-+				best = mode;
-+			if (!best) {
-+				list_for_each_entry(mode, &connector->modes, head) {
-+					if (mode->hdisplay != recovery->requested.hdisplay ||
-+					    mode->vdisplay != recovery->requested.vdisplay ||
-+					    mode->flags & DRM_MODE_FLAG_INTERLACE ||
-+					    dm_ps5_mode_millihz(mode) > recovery->status.requested_millihz ||
-+					    dm_ps5_recovery_mode_rejected(recovery, mode) ||
-+					    (!ps5_hdmi_recovery_enabled() && isHdmiFrlTiming(mode)) ||
-+					    !isHdmiModeValid(mode, &connector->display_info, amdgpu_force_1080p))
-+						continue;
-+					if (!best || dm_ps5_mode_millihz(mode) > dm_ps5_mode_millihz(best))
-+						best = mode;
-+				}
-+			}
-+			if (!best) {
-+				spin_lock_irqsave(&recovery->lock, flags);
-+				recovery->state = PS5_HDMI_EXHAUSTED;
-+				spin_unlock_irqrestore(&recovery->lock, flags);
-+				break;
-+			}
-+			ret = dm_ps5_commit_mode(connector, best, recovery, &rejected);
-+			changed = true;
-+			spin_lock_irqsave(&recovery->lock, flags);
-+			if (ret && (recovery->state == PS5_HDMI_RUNNING ||
-+				    recovery->state == PS5_HDMI_FAILED)) {
-+				recovery->status.error = ret;
-+				if (recovery->state == PS5_HDMI_RUNNING)
-+					recovery->state = PS5_HDMI_FAILED;
-+			}
-+			if (ret == -EAGAIN || ret == -ENOMEM || ret == -EBUSY || ret == -EDEADLK) {
-+				if (++recovery->transient_retries <= PS5_HDMI_TRANSIENT_RETRIES) {
-+					set_bit(drm_crtc_index(crtc), &ps5_frl_fallback_crtcs);
-+					retry = true;
-+				} else {
-+					recovery->state = PS5_HDMI_EXHAUSTED;
-+				}
-+			} else {
-+				recovery->transient_retries = 0;
-+				if (ret && !rejected && recovery->state == PS5_HDMI_FAILED)
-+					recovery->state = PS5_HDMI_EXHAUSTED;
-+			}
-+			spin_unlock_irqrestore(&recovery->lock, flags);
-+			if (ret && !rejected)
-+				break;
-+		}
-+		dm_ps5_recovery_report(recovery);
-+		spin_lock_irqsave(&recovery->lock, flags);
-+		status = recovery->status;
-+		result = recovery->state;
-+		spin_unlock_irqrestore(&recovery->lock, flags);
-+		if (result == PS5_HDMI_EXHAUSTED)
-+			drm_warn(dev, "PS5: HDMI recovery stopped after %u attempts, error %d\n",
-+				 status.attempts, status.error);
-+		else if (result == PS5_HDMI_READY)
-+			drm_info(dev, "PS5: HDMI recovered at %ux%u@%u.%03u after %u attempts\n",
-+				 status.actual_width, status.actual_height,
-+				 status.actual_millihz / 1000, status.actual_millihz % 1000,
-+				 status.attempts);
-+		if (result != PS5_HDMI_FAILED && result != PS5_HDMI_RUNNING &&
-+		    to_dm_connector_state(connector->state)->ps5_hdmi_recovery == recovery)
-+			clear_bit(drm_crtc_index(crtc), &ps5_frl_fallback_crtcs);
-+		dm_ps5_recovery_put(recovery);
-+	}
-+	drm_connector_list_iter_end(&iter);
-+	drm_modeset_unlock_all(dev);
-+	if (retry)
-+		mod_delayed_work(system_dfl_wq, &ps5_frl_fallback_work, msecs_to_jiffies(100));
-+	if (changed)
-+		drm_kms_helper_hotplug_event(dev);
-+}
-diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h
-new file mode 100644
-index 000000000000..ca03ae521b25
---- /dev/null
-+++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.h
-@@ -0,0 +1,109 @@
-+/* SPDX-License-Identifier: MIT */
-+#ifndef AMDGPU_DM_PS5_HDMI_RECOVERY_H
-+#define AMDGPU_DM_PS5_HDMI_RECOVERY_H
-+
-+#include <linux/hdmi.h>
-+#include <linux/spinlock.h>
-+#include <linux/workqueue.h>
-+#include <drm/drm_connector.h>
-+
-+#define PS5_HDMI_RECOVERY_ATTEMPTS 16
-+#define PS5_HDMI_RECOVERY_MS 12000
-+#define PS5_HDMI_TRANSIENT_RETRIES 2
-+
-+enum dm_ps5_recovery_state {
-+	PS5_HDMI_PENDING,
-+	PS5_HDMI_RUNNING,
-+	PS5_HDMI_FAILED,
-+	PS5_HDMI_READY,
-+	PS5_HDMI_EXHAUSTED,
-+	PS5_HDMI_CANCELLED,
-+};
-+
-+struct dm_ps5_rejected_mode {
-+	struct drm_display_mode mode;
-+	u16 formats;
-+	bool all;
-+};
-+
-+/* Shared only by atomic states belonging to the same display request. */
-+struct dm_ps5_recovery {
-+	struct kref ref;
-+	/* Protects attempt results, exclusions and diagnostic snapshots. */
-+	spinlock_t lock;
-+	struct drm_display_mode requested;
-+	struct drm_display_mode candidate;
-+	struct dm_ps5_rejected_mode rejected[PS5_HDMI_RECOVERY_ATTEMPTS];
-+	struct ps5_hdmi_recovery_status status;
-+	unsigned long deadline;
-+	struct hdr_output_metadata metadata;
-+	bool hdr;
-+	u32 colorspace;
-+	u32 broadcast_rgb;
-+	unsigned int max_bpc;
-+	unsigned int attempts;
-+	unsigned int transient_retries;
-+	unsigned int tmds_retries;
-+	unsigned int rejected_count;
-+	bool fixed_retry_used;
-+	bool fixed_retry_pending;
-+	enum dm_ps5_recovery_state state;
-+};
-+
-+/* EOTF 0 is SDR, not an HDR request. */
-+static inline bool dm_ps5_hdr_requested(const struct drm_connector_state *state)
-+{
-+	const struct drm_property_blob *blob = state->hdr_output_metadata;
-+	const struct hdr_output_metadata *metadata;
-+
-+	if (!blob)
-+		return false;
-+	if (blob->length != sizeof(*metadata))
-+		return true;
-+	metadata = blob->data;
-+	return metadata->hdmi_metadata_type1.eotf != HDMI_EOTF_TRADITIONAL_GAMMA_SDR;
-+}
-+
-+#define PS5_HDMI_RESETUP_WINDOW_MS	10000
-+#define PS5_HDMI_RESETUP_DELAY_MS	500
-+#define PS5_HOTPLUG_RETRIES		3
-+#define PS5_HOTPLUG_BACKOFF_MS		5000
-+#define PS5_HOTPLUG_BACKOFF_MAX_MS	60000
-+/* Polls of the bridge's HPD while it reports a sink amdgpu doesn't see. */
-+#define PS5_HOTPLUG_REDETECT_MS		100
-+#define PS5_HOTPLUG_REDETECTS		50
-+
-+struct amdgpu_display_manager;
-+struct dc_crtc_timing;
-+struct dc_stream_state;
-+struct dm_connector_state;
-+struct drm_device;
-+struct work_struct;
-+
-+extern struct delayed_work ps5_frl_fallback_work;
-+extern struct drm_device *ps5_frl_fallback_dev;
-+extern unsigned long ps5_frl_fallback_crtcs;
-+
-+void amdgpu_dm_ps5_usbc_init(struct amdgpu_display_manager *dm);
-+void amdgpu_dm_ps5_usbc_fini(struct amdgpu_display_manager *dm);
-+void amdgpu_dm_ps5_usbc_start(struct amdgpu_display_manager *dm);
-+void amdgpu_dm_ps5_usbc_stop(struct amdgpu_display_manager *dm);
-+int amdgpu_dm_ps5_usbc_configure(struct amdgpu_display_manager *dm);
-+void dm_ps5_hotplug_handler(void *data);
-+void dm_ps5_unplug_handler(void *data);
-+void dm_ps5_hotplug_work_func(struct work_struct *work);
-+
-+bool dm_ps5_is_hdmi_connector(struct drm_connector *connector);
-+bool dm_ps5_hdmi_phantom(struct amdgpu_display_manager *dm);
-+void dm_ps5_set_hdr_config(const struct drm_connector_state *state);
-+bool dm_ps5_recovery_start(struct dm_connector_state *conn);
-+void dm_ps5_recovery_complete(struct dm_connector_state *conn,
-+			      const struct dc_stream_state *stream, int error,
-+			      const struct ps5_hdmi_setup_result *result);
-+void dm_ps5_hdmi_resetup_work_func(struct work_struct *work);
-+void dm_ps5_frl_fallback_work_func(struct work_struct *work);
-+
-+void dm_ps5_mode_from_timing(const struct dc_crtc_timing *timing,
-+			     struct drm_display_mode *mode);
-+
-+#endif
-diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc
-new file mode 100644
-index 000000000000..6ab4f0448f1e
---- /dev/null
-+++ b/drivers/gpu/drm/amd/display/amdgpu_dm/ps5-hdmi-recovery.inc
-@@ -0,0 +1,289 @@
-+/* SPDX-License-Identifier: MIT */
-+
-+static void dm_ps5_recovery_release(struct kref *ref)
-+{
-+	kfree(container_of(ref, struct dm_ps5_recovery, ref));
-+}
-+
-+static void dm_ps5_recovery_get(struct dm_ps5_recovery *recovery)
-+{
-+	if (recovery)
-+		kref_get(&recovery->ref);
-+}
-+
-+static void dm_ps5_recovery_put(struct dm_ps5_recovery *recovery)
-+{
-+	if (recovery)
-+		kref_put(&recovery->ref, dm_ps5_recovery_release);
-+}
-+
-+static u32 dm_ps5_mode_millihz(const struct drm_display_mode *mode)
-+{
-+	if (mode->clock <= 0 || mode->htotal <= 0 || mode->vtotal <= 0)
-+		return 0;
-+	return div64_u64((u64)mode->clock * 1000000,
-+			 (u64)mode->htotal * mode->vtotal);
-+}
-+
-+static u16 dm_ps5_recovery_bit(const struct ps5_hdmi_plan *plan)
-+{
-+	if (plan->config.format > PS5_HDMI_420 ||
-+	    (plan->config.bpc != 8 && plan->config.bpc != 10 && plan->config.bpc != 12))
-+		return 0;
-+	return BIT(plan->config.format * 3 + (plan->config.bpc - 8) / 2);
-+}
-+
-+static u16 dm_ps5_recovery_mask(const struct drm_connector_state *state,
-+			       const struct drm_display_mode *mode)
-+{
-+	const struct dm_connector_state *conn = to_dm_connector_state(state);
-+	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
-+	unsigned long flags;
-+	unsigned int i;
-+	u16 mask = 0;
-+
-+	if (!recovery || !conn->ps5_hdmi_recovery_commit)
-+		return 0;
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	for (i = 0; i < recovery->rejected_count; i++) {
-+		if (drm_mode_equal(mode, &recovery->rejected[i].mode))
-+			mask |= recovery->rejected[i].formats;
-+	}
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	return mask;
-+}
-+
-+static bool dm_ps5_recovery_mode_rejected(struct dm_ps5_recovery *recovery,
-+					const struct drm_display_mode *mode)
-+{
-+	unsigned long flags;
-+	unsigned int i;
-+	bool rejected = false;
-+
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	for (i = 0; i < recovery->rejected_count; i++) {
-+		if (recovery->rejected[i].all &&
-+		    drm_mode_equal(mode, &recovery->rejected[i].mode))
-+			rejected = true;
-+	}
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	return rejected;
-+}
-+
-+/* VRR failures get one same-mode retry, even with recovery off. */
-+static bool dm_ps5_recovery_keep_mode(struct dm_ps5_recovery *recovery,
-+				     const struct drm_display_mode *mode)
-+{
-+	unsigned long flags;
-+	bool fixed;
-+
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	fixed = recovery->fixed_retry_pending;
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	return (fixed || ps5_hdmi_recovery_enabled()) &&
-+	       !dm_ps5_recovery_mode_rejected(recovery, mode);
-+}
-+
-+static void dm_ps5_recovery_reject(struct dm_ps5_recovery *recovery,
-+				 const struct drm_display_mode *mode,
-+				 const struct ps5_hdmi_plan *plan)
-+{
-+	struct dm_ps5_rejected_mode *rejected;
-+	unsigned long flags;
-+	unsigned int i;
-+
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	for (i = 0; i < recovery->rejected_count; i++) {
-+		if (drm_mode_equal(mode, &recovery->rejected[i].mode))
-+			break;
-+	}
-+	if (i == PS5_HDMI_RECOVERY_ATTEMPTS) {
-+		recovery->state = PS5_HDMI_EXHAUSTED;
-+		goto out;
-+	}
-+	if (i == recovery->rejected_count) {
-+		recovery->rejected_count++;
-+		recovery->rejected[i] = (struct dm_ps5_rejected_mode) { .mode = *mode };
-+	}
-+	rejected = &recovery->rejected[i];
-+	if (plan && dm_ps5_recovery_bit(plan))
-+		rejected->formats |= dm_ps5_recovery_bit(plan);
-+	else
-+		rejected->all = true;
-+out:
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+}
-+
-+static void dm_ps5_recovery_report(struct dm_ps5_recovery *recovery)
-+{
-+	static const char * const names[] = {
-+		[PS5_HDMI_PENDING] = "pending",
-+		[PS5_HDMI_RUNNING] = "starting",
-+		[PS5_HDMI_FAILED] = "retrying",
-+		[PS5_HDMI_READY] = "ready",
-+		[PS5_HDMI_EXHAUSTED] = "exhausted",
-+		[PS5_HDMI_CANCELLED] = "cancelled",
-+	};
-+	struct ps5_hdmi_recovery_status status;
-+	unsigned long flags;
-+
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	recovery->status.attempts = recovery->attempts;
-+	recovery->status.revision++;
-+	strscpy(recovery->status.state, names[recovery->state],
-+		sizeof(recovery->status.state));
-+	status = recovery->status;
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	ps5_hdmi_recovery_report(&status);
-+}
-+
-+static int dm_ps5_recovery_prepare(struct drm_connector_state *state,
-+				   struct drm_crtc_state *crtc_state)
-+{
-+	struct dm_connector_state *conn = to_dm_connector_state(state);
-+	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
-+	struct drm_property_blob *blob = state->hdr_output_metadata;
-+	bool hdr = blob && blob->length == sizeof(recovery->metadata);
-+
-+	if (conn->ps5_hdmi_recovery_commit || !crtc_state->active)
-+		return 0;
-+	/* Compare metadata by content; a new blob with the same values is not a new request. */
-+	if (recovery && (recovery->hdr != hdr ||
-+	    (hdr && memcmp(&recovery->metadata, blob->data, sizeof(recovery->metadata))) ||
-+	    recovery->max_bpc != state->max_requested_bpc ||
-+	    recovery->colorspace != state->colorspace ||
-+	    recovery->broadcast_rgb != state->hdmi.broadcast_rgb))
-+		crtc_state->mode_changed = true;
-+	if (!drm_atomic_crtc_needs_modeset(crtc_state))
-+		return 0;
-+	recovery = kzalloc(sizeof(*recovery), GFP_KERNEL);
-+	if (!recovery)
-+		return -ENOMEM;
-+	kref_init(&recovery->ref);
-+	spin_lock_init(&recovery->lock);
-+	recovery->requested = crtc_state->mode;
-+	recovery->candidate = crtc_state->mode;
-+	recovery->hdr = hdr;
-+	if (hdr)
-+		memcpy(&recovery->metadata, blob->data, sizeof(recovery->metadata));
-+	recovery->max_bpc = state->max_requested_bpc;
-+	recovery->colorspace = state->colorspace;
-+	recovery->broadcast_rgb = state->hdmi.broadcast_rgb;
-+	recovery->status.generation = conn->ps5_hdmi_plan_valid ?
-+		conn->ps5_hdmi_plan.generation : ps5_hdmi_connection_generation();
-+	recovery->status.requested_width = crtc_state->mode.hdisplay;
-+	recovery->status.requested_height = crtc_state->mode.vdisplay;
-+	recovery->status.requested_millihz = dm_ps5_mode_millihz(&crtc_state->mode);
-+	recovery->status.hdr = dm_ps5_hdr_requested(state);
-+	dm_ps5_recovery_put(conn->ps5_hdmi_recovery);
-+	conn->ps5_hdmi_recovery = recovery;
-+	conn->ps5_hdmi_attempt = 0;
-+	return 0;
-+}
-+
-+/* A deadline stops new attempts; an in-flight firmware request must finish. */
-+static u32 dm_ps5_recovery_reserve(struct dm_ps5_recovery *recovery,
-+				  const struct drm_display_mode *mode)
-+{
-+	unsigned long flags;
-+	u32 attempt = 0;
-+
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	if (recovery->state != PS5_HDMI_PENDING && recovery->state != PS5_HDMI_FAILED)
-+		goto out;
-+	if (!recovery->attempts) {
-+		/* Numbered at the first real attempt, so check-only commits are not counted. */
-+		recovery->status.request = ps5_hdmi_recovery_next_request();
-+		recovery->deadline = jiffies + msecs_to_jiffies(PS5_HDMI_RECOVERY_MS);
-+	}
-+	if (recovery->attempts >= PS5_HDMI_RECOVERY_ATTEMPTS ||
-+	    time_after_eq(jiffies, recovery->deadline)) {
-+		recovery->state = PS5_HDMI_EXHAUSTED;
-+	} else {
-+		attempt = ++recovery->attempts;
-+		recovery->state = PS5_HDMI_RUNNING;
-+		recovery->candidate = *mode;
-+	}
-+out:
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	return attempt;
-+}
-+
-+bool dm_ps5_recovery_start(struct dm_connector_state *conn)
-+{
-+	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
-+	unsigned long flags;
-+	bool start;
-+
-+	if (!recovery)
-+		return true;
-+	if (recovery->status.generation != ps5_hdmi_connection_generation())
-+		return false;
-+	if (!conn->ps5_hdmi_attempt)
-+		conn->ps5_hdmi_attempt = dm_ps5_recovery_reserve(recovery, &recovery->requested);
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	start = conn->ps5_hdmi_attempt && conn->ps5_hdmi_attempt == recovery->attempts &&
-+		recovery->state == PS5_HDMI_RUNNING;
-+	if (start)
-+		recovery->fixed_retry_pending = false;
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	dm_ps5_recovery_report(recovery);
-+	return start;
-+}
-+
-+void dm_ps5_recovery_complete(struct dm_connector_state *conn,
-+			      const struct dc_stream_state *stream, int error,
-+			      const struct ps5_hdmi_setup_result *result)
-+{
-+	struct dm_ps5_recovery *recovery = conn->ps5_hdmi_recovery;
-+	struct drm_display_mode mode, candidate;
-+	unsigned long flags;
-+	bool same_connection, frl, vrr_error;
-+
-+	if (!recovery)
-+		return;
-+	same_connection = recovery->status.generation == ps5_hdmi_connection_generation();
-+	frl = conn->ps5_hdmi_plan_valid && conn->ps5_hdmi_plan.frl;
-+	vrr_error = error && result && result->retry_fixed && same_connection &&
-+		result->generation == recovery->status.generation;
-+	spin_lock_irqsave(&recovery->lock, flags);
-+	if (!conn->ps5_hdmi_attempt || conn->ps5_hdmi_attempt != recovery->attempts) {
-+		spin_unlock_irqrestore(&recovery->lock, flags);
-+		return;
-+	}
-+	recovery->status.error = error;
-+	if (!same_connection) {
-+		recovery->state = PS5_HDMI_CANCELLED;
-+	} else if (recovery->state != PS5_HDMI_EXHAUSTED) {
-+		/* A TMDS error retries the same mode; it never lowers the refresh rate. */
-+		if (!error)
-+			recovery->state = PS5_HDMI_READY;
-+		else if (vrr_error) {
-+			recovery->state = recovery->fixed_retry_used ?
-+				PS5_HDMI_EXHAUSTED : PS5_HDMI_FAILED;
-+			recovery->fixed_retry_pending = !recovery->fixed_retry_used;
-+			recovery->fixed_retry_used = true;
-+		} else if (frl || (ps5_hdmi_recovery_enabled() &&
-+				 ++recovery->tmds_retries <= PS5_HDMI_TRANSIENT_RETRIES))
-+			recovery->state = PS5_HDMI_FAILED;
-+		else
-+			recovery->state = PS5_HDMI_EXHAUSTED;
-+	}
-+	candidate = recovery->candidate;
-+	if (!error && same_connection) {
-+		dm_ps5_mode_from_timing(&stream->timing, &mode);
-+		recovery->status.actual_width = mode.hdisplay;
-+		recovery->status.actual_height = mode.vdisplay;
-+		recovery->status.actual_millihz = dm_ps5_mode_millihz(&mode);
-+		recovery->status.bpc = amdgpu_dm_convert_dc_color_depth_into_bpc(stream->timing.display_color_depth);
-+		recovery->status.format = stream->timing.pixel_encoding == PIXEL_ENCODING_RGB ?
-+			PS5_HDMI_RGB : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR444 ?
-+			PS5_HDMI_444 : stream->timing.pixel_encoding == PIXEL_ENCODING_YCBCR420 ?
-+			PS5_HDMI_420 : PS5_HDMI_422;
-+		recovery->status.frl = frl;
-+	}
-+	spin_unlock_irqrestore(&recovery->lock, flags);
-+	if (error && same_connection && frl && !vrr_error)
-+		dm_ps5_recovery_reject(recovery, &candidate, &conn->ps5_hdmi_plan);
-+	dm_ps5_recovery_report(recovery);
-+}
-diff --git a/block/holder.c b/block/holder.c
-index 267beb3dc7a7..69887c7f356e 100644
---- a/block/holder.c
-+++ b/block/holder.c
-@@ -5,6 +5,7 @@
- struct bd_holder_disk {
- 	struct list_head	list;
- 	struct kobject		*holder_dir;
-+	struct block_device	*bdev;
- 	int			refcnt;
- };
- 
-@@ -101,6 +102,7 @@ int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk)
- 	INIT_LIST_HEAD(&holder->list);
- 	holder->refcnt = 1;
- 	holder->holder_dir = bdev->bd_holder_dir;
-+	holder->bdev = bdev;
- 
- 	ret = add_symlink(disk->slave_dir, bdev_kobj(bdev));
- 	if (ret)
-@@ -154,3 +156,36 @@ void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk)
- 	mutex_unlock(&blk_holder_mutex);
- }
- EXPORT_SYMBOL_GPL(bd_unlink_disk_holder);
-+
-+static int disk_uses_device_locked(struct gendisk *disk, struct device *ancestor,
-+				   unsigned int depth)
-+{
-+	struct bd_holder_disk *holder;
-+	struct device *dev;
-+	int ret, error = 0;
-+
-+	if (depth == 32)
-+		return -ELOOP;
-+	for (dev = disk_to_dev(disk); dev; dev = dev->parent)
-+		if (dev == ancestor)
-+			return 1;
-+	list_for_each_entry(holder, &disk->slave_bdevs, list) {
-+		ret = disk_uses_device_locked(holder->bdev->bd_disk, ancestor, depth + 1);
-+		if (ret > 0)
-+			return ret;
-+		if (ret < 0)
-+			error = ret;
-+	}
-+	return error;
-+}
-+
-+int disk_uses_device(struct gendisk *disk, struct device *ancestor)
-+{
-+	int ret;
-+
-+	mutex_lock(&blk_holder_mutex);
-+	ret = disk_uses_device_locked(disk, ancestor, 0);
-+	mutex_unlock(&blk_holder_mutex);
-+	return ret;
-+}
-+EXPORT_SYMBOL_GPL(disk_uses_device);
-diff --git a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
-index a2b8f7033616..483a86fa02d5 100644
---- a/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
-+++ b/drivers/gpu/drm/amd/display/amdgpu_dm/amdgpu_dm_plane.c
-@@ -51,7 +51,6 @@
- static const uint32_t rgb_formats[] = {
- 	DRM_FORMAT_XRGB8888,
- 	DRM_FORMAT_ARGB8888,
--	DRM_FORMAT_RGBA8888,
- 	DRM_FORMAT_XRGB2101010,
- 	DRM_FORMAT_XBGR2101010,
- 	DRM_FORMAT_ARGB2101010,
-@@ -68,7 +67,6 @@ static const uint32_t rgb_formats[] = {
- static const uint32_t overlay_formats[] = {
- 	DRM_FORMAT_XRGB8888,
- 	DRM_FORMAT_ARGB8888,
--	DRM_FORMAT_RGBA8888,
- 	DRM_FORMAT_XBGR8888,
- 	DRM_FORMAT_ABGR8888,
- 	DRM_FORMAT_RGB565,
-diff --git a/drivers/gpu/drm/amd/display/dc/core/dc.c b/drivers/gpu/drm/amd/display/dc/core/dc.c
-index 95110dd65ae3..7955ca5d822d 100644
---- a/drivers/gpu/drm/amd/display/dc/core/dc.c
-+++ b/drivers/gpu/drm/amd/display/dc/core/dc.c
-@@ -1201,6 +1201,19 @@ static void disable_all_writeback_pipes_for_stream(
- 		stream->writeback_info[i].wb_enabled = false;
- }
- 
-+/* Full front-end updates use double-buffered locks on every pipe. */
-+static void clear_triplebuffer_flags(struct dc *dc, struct dc_state *context)
-+{
-+	unsigned int i;
-+
-+	for (i = 0; i < dc->res_pool->pipe_count; i++) {
-+		struct pipe_ctx *pipe = &context->res_ctx.pipe_ctx[i];
-+
-+		if (pipe->plane_state)
-+			pipe->plane_state->triplebuffer_flips = false;
-+	}
-+}
-+
- static void apply_ctx_interdependent_lock(struct dc *dc,
- 					  struct dc_state *context,
- 					  struct dc_stream_state *stream,
-@@ -1469,6 +1482,8 @@ static void disable_dangling_plane(struct dc *dc, struct dc_state *context)
- 				dc_update_visual_confirm_color(dc, context, pipe);
- 			}
- 
-+			clear_triplebuffer_flags(dc, dc->current_state);
-+			clear_triplebuffer_flags(dc, dangling_context);
- 			if (dc->hwss.apply_ctx_for_surface) {
- 				apply_ctx_interdependent_lock(dc, dc->current_state, old_stream, true);
- 				dc->hwss.apply_ctx_for_surface(dc, old_stream, 0, dangling_context);
-@@ -2396,6 +2411,7 @@ static enum dc_status dc_commit_state_no_check(struct dc *dc, struct dc_state *c
- 	if (dc->res_pool->funcs->prepare_mcache_programming)
- 		dc->res_pool->funcs->prepare_mcache_programming(dc, context);
- 	if (dc->hwss.program_front_end_for_ctx) {
-+		clear_triplebuffer_flags(dc, context);
- 		dc->hwss.interdependent_update_lock(dc, context, true);
- 		dc->hwss.program_front_end_for_ctx(dc, context);
- 
-@@ -4993,6 +5009,9 @@ static void commit_planes_for_stream(struct dc *dc,
- 	if (dc->hwseq->funcs.wait_for_pipe_update_if_needed)
- 		dc->hwseq->funcs.wait_for_pipe_update_if_needed(dc, top_pipe_to_program, update_type < UPDATE_TYPE_FULL);
- 
-+	if (should_lock_all_pipes)
-+		clear_triplebuffer_flags(dc, context);
-+
- 	if (should_lock_all_pipes && dc->hwss.interdependent_update_lock) {
- 		if (dc->hwss.subvp_pipe_control_lock)
- 			dc->hwss.subvp_pipe_control_lock(dc, context, true, should_lock_all_pipes, NULL, subvp_prev_use);
-diff --git a/include/linux/blkdev.h b/include/linux/blkdev.h
-index b5d247474e77..0435e2c31a3b 100644
---- a/include/linux/blkdev.h
-+++ b/include/linux/blkdev.h
-@@ -1007,9 +1007,14 @@ bool disk_check_media_change(struct gendisk *disk);
- void set_capacity(struct gendisk *disk, sector_t size);
- 
- #ifdef CONFIG_BLOCK_HOLDER_DEPRECATED
-+int disk_uses_device(struct gendisk *disk, struct device *ancestor);
- int bd_link_disk_holder(struct block_device *bdev, struct gendisk *disk);
- void bd_unlink_disk_holder(struct block_device *bdev, struct gendisk *disk);
- #else
-+static inline int disk_uses_device(struct gendisk *disk, struct device *ancestor)
-+{
-+	return -EOPNOTSUPP;
-+}
- static inline int bd_link_disk_holder(struct block_device *bdev,
- 				      struct gendisk *disk)
- {
-diff --git a/drivers/gpu/drm/amd/amdgpu/Makefile b/drivers/gpu/drm/amd/amdgpu/Makefile
-index 105b9dcc19a2..0a65d74a86b6 100644
---- a/drivers/gpu/drm/amd/amdgpu/Makefile
-+++ b/drivers/gpu/drm/amd/amdgpu/Makefile
-@@ -78,6 +78,8 @@ amdgpu-$(CONFIG_PROC_FS) += amdgpu_fdinfo.o
- 
- amdgpu-$(CONFIG_PERF_EVENTS) += amdgpu_pmu.o
- 
-+amdgpu-$(CONFIG_X86_PS5) += amdgpu_ps5_sensors.o amdgpu_ps5_reset.o
-+
- # add asic specific block
- amdgpu-$(CONFIG_DRM_AMDGPU_CIK)+= cik.o cik_ih.o \
- 	dce_v8_0.o gfx_v7_0.o cik_sdma.o uvd_v4_2.o vce_v2_0.o
-diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c
-new file mode 100644
-index 000000000000..6b97c8599845
---- /dev/null
-+++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_ps5_sensors.c
-@@ -0,0 +1,108 @@
-+// SPDX-License-Identifier: GPL-2.0-only
-+/*
-+ * amdgpu runs without its SMU block on the PS5, so the standard pm sysfs
-+ * is never created. Export load, temperature and clock instead.
-+ */
-+
-+#include <linux/hwmon.h>
-+#include <linux/hwmon-sysfs.h>
-+#include <linux/ps5.h>
-+#include <linux/units.h>
-+
-+#include "amdgpu.h"
-+
-+static ssize_t ps5_gpu_busy_percent_show(struct device *dev,
-+					 struct device_attribute *attr,
-+					 char *buf)
-+{
-+	struct drm_device *ddev = dev_get_drvdata(dev);
-+	struct amdgpu_device *adev = drm_to_adev(ddev);
-+
-+	return sysfs_emit(buf, "%u\n", amdgpu_fence_ps5_busy_percent(adev));
-+}
-+static DEVICE_ATTR(gpu_busy_percent, 0444, ps5_gpu_busy_percent_show, NULL);
-+
-+static ssize_t ps5_hwmon_temp1_input_show(struct device *dev,
-+					  struct device_attribute *attr,
-+					  char *buf)
-+{
-+	int temp, ret;
-+
-+	ret = ps5_soc_temp(&temp);
-+	if (ret)
-+		return ret;
-+	return sysfs_emit(buf, "%d\n", temp);
-+}
-+
-+static ssize_t ps5_hwmon_temp1_label_show(struct device *dev,
-+					  struct device_attribute *attr,
-+					  char *buf)
-+{
-+	return sysfs_emit(buf, "edge\n");
-+}
-+
-+static ssize_t ps5_hwmon_freq1_input_show(struct device *dev,
-+					  struct device_attribute *attr,
-+					  char *buf)
-+{
-+	u32 mhz;
-+	int ret;
-+
-+	ret = ps5_mp1_query_gfxclk(&mhz);
-+	if (ret)
-+		return ret;
-+	return sysfs_emit(buf, "%llu\n", (u64)mhz * HZ_PER_MHZ);
-+}
-+
-+static ssize_t ps5_hwmon_freq1_label_show(struct device *dev,
-+					  struct device_attribute *attr,
-+					  char *buf)
-+{
-+	return sysfs_emit(buf, "sclk\n");
-+}
-+
-+static SENSOR_DEVICE_ATTR(temp1_input, 0444, ps5_hwmon_temp1_input_show, NULL, 0);
-+static SENSOR_DEVICE_ATTR(temp1_label, 0444, ps5_hwmon_temp1_label_show, NULL, 0);
-+static SENSOR_DEVICE_ATTR(freq1_input, 0444, ps5_hwmon_freq1_input_show, NULL, 0);
-+static SENSOR_DEVICE_ATTR(freq1_label, 0444, ps5_hwmon_freq1_label_show, NULL, 0);
-+
-+static struct attribute *ps5_hwmon_attrs[] = {
-+	&sensor_dev_attr_temp1_input.dev_attr.attr,
-+	&sensor_dev_attr_temp1_label.dev_attr.attr,
-+	&sensor_dev_attr_freq1_input.dev_attr.attr,
-+	&sensor_dev_attr_freq1_label.dev_attr.attr,
-+	NULL
-+};
-+ATTRIBUTE_GROUPS(ps5_hwmon);
-+
-+int amdgpu_ps5_sensors_init(struct amdgpu_device *adev)
-+{
-+	int ret;
-+
-+	if (!amdgpu_ps5_sensors)
-+		return 0;
-+
-+	ret = device_create_file(adev->dev, &dev_attr_gpu_busy_percent);
-+	if (ret)
-+		return ret;
-+
-+	adev->ps5_hwmon = hwmon_device_register_with_groups(adev->dev,
-+							    "amdgpu", adev,
-+							    ps5_hwmon_groups);
-+	if (IS_ERR(adev->ps5_hwmon)) {
-+		ret = PTR_ERR(adev->ps5_hwmon);
-+		adev->ps5_hwmon = NULL;
-+		device_remove_file(adev->dev, &dev_attr_gpu_busy_percent);
-+		return ret;
-+	}
-+	return 0;
-+}
-+
-+void amdgpu_ps5_sensors_fini(struct amdgpu_device *adev)
-+{
-+	if (!adev->ps5_hwmon)
-+		return;
-+	hwmon_device_unregister(adev->ps5_hwmon);
-+	adev->ps5_hwmon = NULL;
-+	device_remove_file(adev->dev, &dev_attr_gpu_busy_percent);
-+}
-diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/init.c b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
-index 49be2fa4e3fa..654bab37133d 100644
---- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c
-+++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
-@@ -207,8 +207,13 @@ int mt7921_register_device(struct mt792x_dev *dev)
- 	dev->pm.stats.last_wake_event = jiffies;
- 	dev->pm.stats.last_doze_event = jiffies;
- 
-+	/*
-+	 * The internal PCIe MT7921 can bring down the PS5 southbridge
-+	 * when its firmware power saving is enabled.
-+	 */
- 	if (!mt76_is_usb(&dev->mt76) &&
--	    !is_mt7902(&dev->mt76)) {
-+	    !is_mt7902(&dev->mt76) &&
-+	    !(IS_ENABLED(CONFIG_X86_PS5) && mt76_is_mmio(&dev->mt76))) {
- 		dev->pm.enable_user = true;
- 		dev->pm.enable = true;
- 		dev->pm.ds_enable_user = true;
