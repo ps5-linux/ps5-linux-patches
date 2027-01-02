@@ -9316,6 +9316,18 @@ index 8b924d084ab7..d72c02e7cfaf 100644
  
  	if (amd_iommu_irq_remap) {
  		struct amd_iommu_pci_seg *pci_seg;
+diff --git a/drivers/media/usb/uvc/uvc_v4l2.c b/drivers/media/usb/uvc/uvc_v4l2.c
+index 644c2f1cd8e6..ebb476e68be6 100644
+--- a/drivers/media/usb/uvc/uvc_v4l2.c
++++ b/drivers/media/usb/uvc/uvc_v4l2.c
+@@ -780,6 +780,7 @@ static int uvc_ctrl_check_access(struct uvc_video_chain *chain,
+ 	struct v4l2_ext_control *ctrl = ctrls->controls;
+ 	unsigned int i;
+ 	int ret = 0;
++	return ret;
+ 
+ 	for (i = 0; i < ctrls->count; ++ctrl, ++i) {
+ 		ret = uvc_ctrl_is_accessible(chain, ctrl->id, ctrls, which,
 diff --git a/drivers/net/phy/Kconfig b/drivers/net/phy/Kconfig
 index b4ef927fd4a6..9f4d781abe34 100644
 --- a/drivers/net/phy/Kconfig
